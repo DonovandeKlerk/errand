@@ -10,12 +10,13 @@ import {
 import { library } from "@/lib/errand-library";
 import { programFor, classify, ledgerCSV, DEMO_PROFILE, SEED_LEDGER, DEMO_STOCK, monthLabel, type BusinessProfile, type LedgerLine, type AgentId, type ProgramOpts } from "@/lib/programs";
 import { parseBankCSV, parseICS, parseEmails, type ImportedData } from "@/lib/importers";
-import { downloadStatement, downloadFilledForm, downloadPurchaseOrder } from "@/lib/pdf";
+/* PDF library is lazy-loaded at each download site (route-level code splitting). */
+const loadPdf = () => import("@/lib/pdf");
 import { store } from "@/lib/store";
 
 type Done = { id: number; text: string; time: string };
 type ActionStatus = { tone: "loading" | "success" | "error"; msg: string; retry?: () => void } | null;
-type AdGen = { img: string; headline: string; caption: string; prompt?: string; suggestedPrompt?: string; cleanImg?: string; productName?: string; productIds?: string[]; mode?: string; hashtags?: string; cta?: string; sugHeadline?: string; sugCaption?: string; format?: string };
+type AdGen = { img: string; headline: string; caption: string; prompt?: string; suggestedPrompt?: string; cleanImg?: string; productName?: string; productIds?: string[]; mode?: string; hashtags?: string; cta?: string; sugHeadline?: string; sugCaption?: string; format?: string; designScore?: number };
 type Product = { id: string; name: string; price: string; unit?: string; photo: string; cutout: string; use: boolean };
 type Weekly = { enabled: boolean; day: string; time: string };
 
@@ -302,7 +303,7 @@ export default function Page() {
   };
   const persistProduct = async (pr: Product) => {
     const { idbPutProduct } = await import("@/lib/idb");
-    await idbPutProduct({ id: pr.id, name: pr.name, price: pr.price, photo: pr.photo, cutout: pr.cutout, createdAt: Date.now() });
+    await idbPutProduct({ id: pr.id, name: pr.name, price: pr.price, unit: pr.unit || "", photo: pr.photo, cutout: pr.cutout, createdAt: Date.now() });
     // IndexedDB is the primary store. (Supabase Storage mirror requires server keys; see /api/health.)
   };
   const addProductFiles = async (files: File[]) => {
@@ -327,10 +328,10 @@ export default function Page() {
     setLbFormat(fmt); setLbBusy(true);
     try {
       const picked = products.filter((p) => (ad.productIds || []).includes(p.id));
-      const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ business: profile?.name, format: fmt, headline: ad.headline, brandColor: profile?.brandColors?.[0] || profile?.brand, brandColors: profile?.brandColors || [], products: picked.map((p) => ({ name: p.name, price: p.price, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile?.logo, footerFields: profile ? footerFieldsFor(profile) : [], mode: ad.mode || adMode, promptOverride: ad.prompt, count: 1 }) });
+      const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ business: profile?.name, format: fmt, headline: ad.headline, brandColor: profile?.brandColors?.[0] || profile?.brand, brandColors: profile?.brandColors || [], products: picked.map((p) => ({ name: p.name, price: p.price, unit: p.unit, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile?.logo, footerFields: profile ? footerFieldsFor(profile) : [], marketDay: profile?.extra?.["MarketDay"], marketTime: profile?.extra?.["MarketTime"], marketPlace: profile?.address, mode: ad.mode || adMode, promptOverride: ad.prompt, count: 1 }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `Size switch failed (${r.status}).`);
-      const updated: AdGen = { ...ad, img: await shrinkImage(j.images[0]), format: fmt, cleanImg: j.cleanImages?.[0] ? await shrinkImage(j.cleanImages[0], 700) : ad.cleanImg };
+      const updated: AdGen = { ...ad, img: await shrinkImage(j.images[0]), format: fmt, designScore: typeof j.designScores?.[0] === "number" ? j.designScores[0] : ad.designScore, cleanImg: j.cleanImages?.[0] ? await shrinkImage(j.cleanImages[0], 700) : ad.cleanImg };
       setLightbox((lb) => lb ? { ...lb, list: lb.list.map((a, k) => k === lb.idx ? updated : a) } : lb);
       if (lightbox.source === "gen") { const n = generatedAds.map((a, k) => k === lightbox.idx ? updated : a); setGeneratedAds(n); store.set(store.keys.ads, n); }
       else { const n = inboxAds.map((a, k) => k === lightbox.idx ? updated : a); setInboxAds(n); store.set("errand-ads-inbox", n); }
@@ -431,11 +432,11 @@ export default function Page() {
           succeed(id, `Recategorised "${d.label}" to ${d.fields.category} — tap Accept to book it under ${d.fields.category}.`);
         } else if (id === "download-statement") {
           setStatus({ tone: "loading", msg: "Building branded PDF…" });
-          await downloadStatement(profile, extra);
+          await (await loadPdf()).downloadStatement(profile, extra);
           succeed(id, `Income statement PDF downloaded for ${profile.name}.`);
         } else if (id === "download-form") {
           setStatus({ tone: "loading", msg: "Filling the permit PDF (signature left blank)…" });
-          await downloadFilledForm(profile);
+          await (await loadPdf()).downloadFilledForm(profile);
           succeed(id, "Filled permit PDF downloaded — signature field is blank for you to sign.");
         } else if (id === "export-csv") {
           const csv = ledgerCSV(profile, extra);
@@ -449,7 +450,7 @@ export default function Page() {
           succeed(id, "Full caption copied (headline + body). Paste into Instagram/Facebook.");
         } else if (id === "draft-order") {
           setStatus({ tone: "loading", msg: "Drafting purchase order PDF with your logo…" });
-          const r = await downloadPurchaseOrder(profile, d.label || "Bread flour");
+          const r = await (await loadPdf()).downloadPurchaseOrder(profile, d.label || "Bread flour");
           succeed(id, `Purchase order for ${r.item} × ${r.qty} downloaded. Attach the PDF in your mail app to send it.`);
         } else if (id === "generate-ads" || id === "run-weekly-now") {
           setAdError(null);
@@ -457,11 +458,11 @@ export default function Page() {
           const contactLine = [profile.ownerContact, profile.extra?.["Email"], profile.extra?.["Website"], profile.address].filter(Boolean).join(" · ");
           setStatus({ tone: "loading", msg: `Generating 4 ads (${adFormat}, ${adMode === "real" ? "Real product" : "AI restyle"}) with Cloudflare…` });
           const modeNow = (d.fields?.mode as string) || adMode;
-          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: picked[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, offer: "", brandColors: profile.brandColors || [profile.brand], brandColor: profile.brandColors?.[0] || profile.brand, products: picked.slice(0, 4).map((p) => ({ name: p.name, price: p.price, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile.logo, contactLine, footerFields: footerFieldsFor(profile), mode: modeNow, headline: d.fields?.headline }) });
+          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: picked[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, offer: "", brandColors: profile.brandColors || [profile.brand], brandColor: profile.brandColors?.[0] || profile.brand, products: picked.slice(0, 4).map((p) => ({ name: p.name, price: p.price, unit: p.unit, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile.logo, contactLine, footerFields: footerFieldsFor(profile), marketDay: profile.extra?.["MarketDay"], marketTime: profile.extra?.["MarketTime"], marketPlace: profile.address, mode: modeNow, headline: d.fields?.headline }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Ad generation failed (${r.status}).`);
           if (typeof j.neuronsLeft === "number") setNeuronsLeft(j.neuronsLeft);
-          const ads: AdGen[] = await Promise.all((j.images as string[]).map(async (img, i) => ({ img: await shrinkImage(img), cleanImg: j.cleanImages?.[i] ? await shrinkImage(j.cleanImages[i], 700) : undefined, headline: j.headlines?.[i] || "Market day", caption: j.captions?.[i] || "", prompt: j.prompts?.[i] || "", suggestedPrompt: j.prompts?.[i] || "", sugHeadline: j.headlines?.[i] || "", sugCaption: j.captions?.[i] || "", productName: j.productNames?.[i] || picked[i % Math.max(1, picked.length)]?.name || "", productIds: picked[i % Math.max(1, picked.length)] ? [picked[i % Math.max(1, picked.length)].id] : [], mode: modeNow, format: adFormat })));
+          const ads: AdGen[] = await Promise.all((j.images as string[]).map(async (img, i) => ({ img: await shrinkImage(img), cleanImg: j.cleanImages?.[i] ? await shrinkImage(j.cleanImages[i], 700) : undefined, headline: j.headlines?.[i] || "Market day", caption: j.captions?.[i] || "", prompt: j.prompts?.[i] || "", suggestedPrompt: j.prompts?.[i] || "", sugHeadline: j.headlines?.[i] || "", sugCaption: j.captions?.[i] || "", productName: j.productNames?.[i] || picked[i % Math.max(1, picked.length)]?.name || "", productIds: picked[i % Math.max(1, picked.length)] ? [picked[i % Math.max(1, picked.length)].id] : [], mode: modeNow, format: adFormat, designScore: typeof j.designScores?.[i] === "number" ? j.designScores[i] : undefined })));
           if (id === "run-weekly-now") { setInboxAds(ads); store.set("errand-ads-inbox", ads); succeed(id, `4 fresh ads landed in your Ads Inbox below — marked New. Nothing posts until you approve.`); }
           else { setGeneratedAds(ads); store.set(store.keys.ads, ads); succeed(id, `4 ads generated — see the gallery below this screen.`); }
         } else if (id === "regenerate-ad") {
@@ -473,12 +474,12 @@ export default function Page() {
           const picked = (wantIds.length ? products.filter((x) => wantIds.includes(x.id)) : target.productIds?.length ? products.filter((x) => target.productIds!.includes(x.id)) : products.filter((x) => selectedIds.includes(x.id))).slice(0, 4);
           const contactLine = [profile.ownerContact, profile.extra?.["Email"], profile.extra?.["Website"], profile.address].filter(Boolean).join(" · ");
           const modeNow = d.fields?.mode || target.mode || adMode;
-          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: picked[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: d.fields?.format || target.format || adFormat, headline: d.fields?.headline || target.headline, brandColors: profile.brandColors || [profile.brand], brandColor: profile.brandColors?.[0] || profile.brand, products: picked.map((p) => ({ name: p.name, price: p.price, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile.logo, contactLine, footerFields: footerFieldsFor(profile), mode: modeNow, promptOverride: promptText, count: 1 }) });
+          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: picked[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: d.fields?.format || target.format || adFormat, headline: d.fields?.headline || target.headline, brandColors: profile.brandColors || [profile.brand], brandColor: profile.brandColors?.[0] || profile.brand, products: picked.map((p) => ({ name: p.name, price: p.price, unit: p.unit, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile.logo, contactLine, footerFields: footerFieldsFor(profile), marketDay: profile.extra?.["MarketDay"], marketTime: profile.extra?.["MarketTime"], marketPlace: profile.address, mode: modeNow, promptOverride: promptText, count: 1 }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Regeneration failed (${r.status}).`);
           const shrunk = await shrinkImage(j.images[0]);
           const cleanShrunk = j.cleanImages?.[0] ? await shrinkImage(j.cleanImages[0], 700) : target.cleanImg;
-          const next = generatedAds.map((a, i2) => i2 === idx ? { ...a, img: shrunk, cleanImg: cleanShrunk, prompt: promptText, mode: modeNow, productIds: picked.map((p) => p.id), productName: picked[0]?.name || a.productName } : a);
+          const next = generatedAds.map((a, i2) => i2 === idx ? { ...a, img: shrunk, cleanImg: cleanShrunk, prompt: promptText, mode: modeNow, designScore: typeof j.designScores?.[0] === "number" ? j.designScores[0] : a.designScore, productIds: picked.map((p) => p.id), productName: picked[0]?.name || a.productName } : a);
           setGeneratedAds(next); store.set(store.keys.ads, next);
           succeed(id, `Ad ${idx + 1} regenerated from your prompt.`);
         } else if (id === "connect-google") {
@@ -808,7 +809,8 @@ export default function Page() {
                               <img src={pr.photo} alt="" style={{ width: 30, height: 30, borderRadius: 6, objectFit: "cover" }} /><span style={{ fontSize: 11, color: "#737373" }}>original · cutout above</span>
                             </div>
                             <input aria-label="Product name" value={pr.name} disabled={editProdId !== pr.id} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, name: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", marginTop: 8, border: "1px solid #e5e5e5", borderRadius: 9, padding: "7px 10px", fontSize: 13, fontWeight: 700 }} />
-                            <input aria-label="Product price" placeholder="Price e.g. R65" value={pr.price} disabled={editProdId !== pr.id} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, price: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", marginTop: 6, border: "1px solid #e5e5e5", borderRadius: 9, padding: "7px 10px", fontSize: 13 }} />
+                            <input aria-label="Product price" placeholder="Price e.g. 65" value={pr.price} disabled={editProdId !== pr.id} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, price: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", marginTop: 6, border: "1px solid #e5e5e5", borderRadius: 9, padding: "7px 10px", fontSize: 13 }} />
+                            <input aria-label="Product unit" placeholder="Unit e.g. each, per loaf, per dozen" value={pr.unit || ""} disabled={editProdId !== pr.id} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, unit: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", marginTop: 6, border: "1px solid #e5e5e5", borderRadius: 9, padding: "7px 10px", fontSize: 13 }} />
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, flexWrap: "wrap", gap: 6 }}>
                               <label style={{ fontSize: 12.5, fontWeight: 700, display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={selectedIds.includes(pr.id)} onChange={() => toggleSelected(pr.id)} /> Use in ads</label>
                               {editProdId === pr.id ? (
@@ -937,6 +939,7 @@ export default function Page() {
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
                         {ad.productName ? <span style={{ fontSize: 11.5, fontWeight: 700, background: "#f0f0f0", borderRadius: 999, padding: "3px 10px" }}>Photo: {ad.productName}</span> : <span style={{ fontSize: 11.5, fontWeight: 700, background: "#fef3c7", borderRadius: 999, padding: "3px 10px" }}>No library photo used</span>}
                         <span style={{ fontSize: 11.5, fontWeight: 700, background: "#f0f0f0", borderRadius: 999, padding: "3px 10px" }}>{ad.mode === "restyle" ? "AI restyle" : "Real product"} · {ad.format || adFormat}</span>
+                        {typeof ad.designScore === "number" && <span aria-label={`Design score for ad ${i + 1}`} style={{ fontSize: 11.5, fontWeight: 800, background: ad.designScore >= 80 ? "#dcfce7" : "#fee2e2", color: ad.designScore >= 80 ? "#166534" : "#991b1b", borderRadius: 999, padding: "3px 10px" }}>Design {ad.designScore}/100</span>}
                       </div>
                       <input aria-label={`Headline for ad ${i + 1}`} value={ad.headline} onChange={(e) => setGeneratedAds((xs) => xs.map((x, j) => j === i ? { ...x, headline: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontWeight: 750, fontSize: 14 }} />
                       <textarea aria-label={`Caption for ad ${i + 1}`} value={ad.caption} rows={3} onChange={(e) => setGeneratedAds((xs) => xs.map((x, j) => j === i ? { ...x, caption: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 13, marginTop: 8, fontFamily: "inherit" }} />
@@ -979,7 +982,7 @@ export default function Page() {
                               setStatus({ tone: "loading", msg: "Re-compositing text (no new image generated)…" });
                               try {
                                 const picked = products.filter((p) => editDraft.productIds.includes(p.id));
-                                const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ recompositeOnly: true, baseImage: ad.cleanImg, headline: editDraft.headline, format: ad.format || adFormat, business: profile?.name, brandColor: profile?.brandColors?.[0] || profile?.brand, products: picked.map((p) => ({ name: p.name, price: p.price, cutout: p.cutout || p.photo })), logoImage: profile?.logo, footerFields: profile ? footerFieldsFor(profile) : [], mode: editDraft.mode, promptOverride: editDraft.prompt, count: 1 }) });
+                                const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ recompositeOnly: true, baseImage: ad.cleanImg, headline: editDraft.headline, format: ad.format || adFormat, business: profile?.name, brandColor: profile?.brandColors?.[0] || profile?.brand, products: picked.map((p) => ({ name: p.name, price: p.price, unit: p.unit, cutout: p.cutout || p.photo })), logoImage: profile?.logo, footerFields: profile ? footerFieldsFor(profile) : [], marketDay: profile?.extra?.["MarketDay"], marketTime: profile?.extra?.["MarketTime"], marketPlace: profile?.address, mode: editDraft.mode, promptOverride: editDraft.prompt, count: 1 }) });
                                 const j = await r.json().catch(() => ({}));
                                 if (!r.ok) throw new Error(j.error || `Re-composite failed (${r.status}).`);
                                 const newImg = await shrinkImage(j.images[0]);

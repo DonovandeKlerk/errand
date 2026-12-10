@@ -89,3 +89,11 @@ strong {
 [data-openui-devtools-root] {
   font-variation-settings: normal;
 }
+
+/* v5 responsive: at phone widths the sidebar collapses to icons, content never overflows */
+@media (max-width: 640px) {
+  .side-label { display: none !important; }
+  main { padding: 12px 10px !important; }
+  * { max-width: 100%; }
+  input, select, textarea { font-size: 16px !important; }
+}

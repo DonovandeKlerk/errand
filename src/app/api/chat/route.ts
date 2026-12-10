@@ -22,7 +22,7 @@ export async function POST(req: Request) {
     const { promptOptions, ...library } = librarySpec as typeof librarySpec & { promptOptions: never };
     const openai = createOpenAI({ baseURL: "https://api.thesys.dev/v1", apiKey });
     const system = generateSystemPrompt({ cloud: true, library, promptOptions }) +
-      `\nBusiness profile (context): ${JSON.stringify(prof)}. Currency ${prof.currency}. Use tools for live numbers; never invent amounts. Today's date is ${new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })} — include today's date in your answer whenever you refer to timing, deadlines or "today".`;
+      `\nBusiness profile (context): ${JSON.stringify(prof)}. Currency ${prof.currency}. Use tools for live numbers; never invent amounts, and never add, change or delete ledger rows. Screen titles and section names are FIXED: use exactly "Books — this month", "Needs your eyes", "Financials & budget", "Income statement", "Stock", "Calendar", "Ad agent", "Business profile" — never rename them. Amounts: whole numbers with the currency symbol prefixed (e.g. R640), never floats, NaN or undefined. Stall fees are category "Market fees". Never write a lone "CURRENCY R" tile, never write "keep tax invoices for all R purchases", and avoid hedged copy ("if registered", "Needs your answer") when the profile data is known. Today's date is ${new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })} — include today's date in your answer whenever you refer to timing, deadlines or "today".`;
     const tools = {
       getProfile: tool({ description: "Get the business profile", inputSchema: z.object({}), execute: async () => prof }),
       getLedger: tool({ description: "Get ledger lines (seed plus imports)", inputSchema: z.object({}), execute: async () => ({ lines: SEED_LEDGER, imported: ctx.txns || [] }) }),
@@ -34,7 +34,7 @@ export async function POST(req: Request) {
       fillForm: tool({ description: "Plan a form fill from profile", inputSchema: z.object({ form: z.string() }), execute: async ({ form }) => ({ form, profile: prof, instruction: "Render FieldRows from profile, MissingInfoForm for gaps, signature blank." }) }),
       draftOrder: tool({ description: "Draft a purchase order for an item", inputSchema: z.object({ item: z.string(), qty: z.number() }), execute: async ({ item, qty }) => ({ item, qty, instruction: "Render StockAlert with ActionButton draft-order." }) }),
     };
-    const result = streamText({ model: openai.chat("google/gemini-4-hydrogen-free"), system, prompt: text, tools, stopWhen: stepCountIs(6), abortSignal: req.signal });
+    const result = streamText({ model: openai.chat("google/gemini-4-hydrogen-free"), system, prompt: text, tools, stopWhen: stepCountIs(6), maxOutputTokens: 1200, abortSignal: req.signal });
     const enc = new TextEncoder();
     const stream = new ReadableStream({ async start(c) { try { for await (const ch of result.textStream) c.enqueue(enc.encode(ch)); c.close(); } catch { c.enqueue(enc.encode(programFor(text, prof))); c.close(); } } });
     return new Response(stream, { headers: { "content-type": "text/plain; charset=utf-8", "x-errand-mode": "live" } });
