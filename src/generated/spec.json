@@ -1,0 +1,838 @@
+{
+  "root": "Stack",
+  "components": {
+    "Stack": {
+      "signature": "Stack(title: string, subtitle: string, children: (Stat | ProfileCard | LogoPicker | Section | Grid | Note | ActionButton | DocumentUpload | MissingInfoForm)[])",
+      "description": "Root of every Errand answer: a full agent screen with title, subtitle and sections. Always use Stack as root."
+    },
+    "Section": {
+      "signature": "Section(title: string, children: (Stat | ProfileCard | LogoPicker | LedgerRow | ReviewCard | StatementLine | TrendBar | BudgetSlider | AdCard | ComplianceItem | MissingInfoForm | DocumentUpload | FieldRow | StepItem | StockAlert | CalendarDay | Note | ActionButton)[])",
+      "description": "Titled group of cards/widgets inside a screen."
+    },
+    "Grid": {
+      "signature": "Grid(children: (Stat | ProfileCard | LogoPicker | LedgerRow | ReviewCard | StatementLine | TrendBar | BudgetSlider | AdCard | ComplianceItem | MissingInfoForm | DocumentUpload | FieldRow | StepItem | StockAlert | CalendarDay | Note | ActionButton)[])",
+      "description": "Responsive two-column layout for cards such as stats, ads, stock and calendar days."
+    },
+    "Stat": {
+      "signature": "Stat(label: string, value: string, sub: string)",
+      "description": "One headline number: label, preformatted value, supporting line."
+    },
+    "ProfileCard": {
+      "signature": "ProfileCard(name: string, industry: string, reg: string, tax: string, vat: string, currency: string, address: string)",
+      "description": "Business profile summary card fed into every agent."
+    },
+    "LogoPicker": {
+      "signature": "LogoPicker(business: string, industry: string)",
+      "description": "Generates 4 logo options for the business. 'Generate new options' creates a fresh set; picking one fires logo-pick with its brand colour; download saves the selected mark as an SVG file."
+    },
+    "LedgerRow": {
+      "signature": "LedgerRow(date: string, desc: string, category: string, amount: string, direction: string, confidence: number)",
+      "description": "One ledger line: date, description, category, signed amount and model confidence."
+    },
+    "ReviewCard": {
+      "signature": "ReviewCard(title: string, detail: string, suggested: string, button: string)",
+      "description": "Low-confidence line needing a human tap: accept the suggestion or cycle the category."
+    },
+    "StatementLine": {
+      "signature": "StatementLine(label: string, amount: string, bold: boolean)",
+      "description": "label + amount line inside a statement."
+    },
+    "TrendBar": {
+      "signature": "TrendBar(label: string, pct: number, value: string)",
+      "description": "One month bar in a trend chart: label, percent height 5-100, preformatted value."
+    },
+    "BudgetSlider": {
+      "signature": "BudgetSlider(label: string, value: number, max: number, actual: string, currency: string)",
+      "description": "Editable monthly budget line with a slider; value starts from real spending."
+    },
+    "AdCard": {
+      "signature": "AdCard(headline: string, caption: string, format: string, product: string, styleIdx: number)",
+      "description": "One generated ad variation: headline, caption, format (square/story/banner) and product icon keyword."
+    },
+    "ComplianceItem": {
+      "signature": "ComplianceItem(name: string, authority: string, status: string, hint: string)",
+      "description": "One permit/registration card. status: not started, in progress, or done. Tapping advances it."
+    },
+    "MissingInfoForm": {
+      "signature": "MissingInfoForm(title: string, first: string, second: string, third: string)",
+      "description": "Short form for only the fields missing from the profile (3 labelled inputs). Save fires missing-info with the entered values."
+    },
+    "DocumentUpload": {
+      "signature": "DocumentUpload(label: string, hint: string)",
+      "description": "Upload slot: reads the file in-browser, shows an image thumbnail or file name preview, and fires document-upload with its data for the host to parse."
+    },
+    "FieldRow": {
+      "signature": "FieldRow(label: string, value: string, missing: boolean)",
+      "description": "One filled form field preview: label, value from profile, missing flag if empty."
+    },
+    "StepItem": {
+      "signature": "StepItem(step: number, title: string, detail: string, state: string)",
+      "description": "One guided registration step: number, title, detail, status (todo/active/done). Tapping completes it."
+    },
+    "StockAlert": {
+      "signature": "StockAlert(name: string, qty: number, level: number, cost: string)",
+      "description": "Low-stock card: item, qty left vs reorder level, cost. Stepper sets reorder qty, button fires draft-order."
+    },
+    "CalendarDay": {
+      "signature": "CalendarDay(label: string, detail: string, state: string)",
+      "description": "One calendar day tile: weekday/date label, event count text, highlight state (today/market/deadline/todo)."
+    },
+    "Note": {
+      "signature": "Note(text: string)",
+      "description": "Short verdict line closing a screen."
+    },
+    "ActionButton": {
+      "signature": "ActionButton(label: string, actionId: string, primary: boolean)",
+      "description": "Primary action button. actionId is a stable id the host handles (e.g. download-statement, download-form, draft-order)."
+    }
+  },
+  "actions": {
+    "Done": {
+      "signature": "Done(text: string)",
+      "description": "Record a completed agent action."
+    }
+  },
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "Stack": {
+        "$ref": "#/$defs/Stack"
+      },
+      "Section": {
+        "$ref": "#/$defs/Section"
+      },
+      "Grid": {
+        "$ref": "#/$defs/Grid"
+      },
+      "Stat": {
+        "$ref": "#/$defs/Stat"
+      },
+      "ProfileCard": {
+        "$ref": "#/$defs/ProfileCard"
+      },
+      "LogoPicker": {
+        "$ref": "#/$defs/LogoPicker"
+      },
+      "LedgerRow": {
+        "$ref": "#/$defs/LedgerRow"
+      },
+      "ReviewCard": {
+        "$ref": "#/$defs/ReviewCard"
+      },
+      "StatementLine": {
+        "$ref": "#/$defs/StatementLine"
+      },
+      "TrendBar": {
+        "$ref": "#/$defs/TrendBar"
+      },
+      "BudgetSlider": {
+        "$ref": "#/$defs/BudgetSlider"
+      },
+      "AdCard": {
+        "$ref": "#/$defs/AdCard"
+      },
+      "ComplianceItem": {
+        "$ref": "#/$defs/ComplianceItem"
+      },
+      "MissingInfoForm": {
+        "$ref": "#/$defs/MissingInfoForm"
+      },
+      "DocumentUpload": {
+        "$ref": "#/$defs/DocumentUpload"
+      },
+      "FieldRow": {
+        "$ref": "#/$defs/FieldRow"
+      },
+      "StepItem": {
+        "$ref": "#/$defs/StepItem"
+      },
+      "StockAlert": {
+        "$ref": "#/$defs/StockAlert"
+      },
+      "CalendarDay": {
+        "$ref": "#/$defs/CalendarDay"
+      },
+      "Note": {
+        "$ref": "#/$defs/Note"
+      },
+      "ActionButton": {
+        "$ref": "#/$defs/ActionButton"
+      }
+    },
+    "required": [
+      "Stack",
+      "Section",
+      "Grid",
+      "Stat",
+      "ProfileCard",
+      "LogoPicker",
+      "LedgerRow",
+      "ReviewCard",
+      "StatementLine",
+      "TrendBar",
+      "BudgetSlider",
+      "AdCard",
+      "ComplianceItem",
+      "MissingInfoForm",
+      "DocumentUpload",
+      "FieldRow",
+      "StepItem",
+      "StockAlert",
+      "CalendarDay",
+      "Note",
+      "ActionButton"
+    ],
+    "additionalProperties": false,
+    "$defs": {
+      "Stack": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Stat"
+                },
+                {
+                  "$ref": "#/$defs/ProfileCard"
+                },
+                {
+                  "$ref": "#/$defs/LogoPicker"
+                },
+                {
+                  "$ref": "#/$defs/Section"
+                },
+                {
+                  "$ref": "#/$defs/Grid"
+                },
+                {
+                  "$ref": "#/$defs/Note"
+                },
+                {
+                  "$ref": "#/$defs/ActionButton"
+                },
+                {
+                  "$ref": "#/$defs/DocumentUpload"
+                },
+                {
+                  "$ref": "#/$defs/MissingInfoForm"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "title",
+          "subtitle",
+          "children"
+        ],
+        "additionalProperties": false,
+        "description": "Root of every Errand answer: a full agent screen with title, subtitle and sections. Always use Stack as root."
+      },
+      "Stat": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "sub": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value",
+          "sub"
+        ],
+        "additionalProperties": false,
+        "description": "One headline number: label, preformatted value, supporting line."
+      },
+      "ProfileCard": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "industry": {
+            "type": "string"
+          },
+          "reg": {
+            "type": "string"
+          },
+          "tax": {
+            "type": "string"
+          },
+          "vat": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "industry",
+          "reg",
+          "tax",
+          "vat",
+          "currency",
+          "address"
+        ],
+        "additionalProperties": false,
+        "description": "Business profile summary card fed into every agent."
+      },
+      "LogoPicker": {
+        "type": "object",
+        "properties": {
+          "business": {
+            "type": "string"
+          },
+          "industry": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "business",
+          "industry"
+        ],
+        "additionalProperties": false,
+        "description": "Generates 4 logo options for the business. 'Generate new options' creates a fresh set; picking one fires logo-pick with its brand colour; download saves the selected mark as an SVG file."
+      },
+      "Section": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Stat"
+                },
+                {
+                  "$ref": "#/$defs/ProfileCard"
+                },
+                {
+                  "$ref": "#/$defs/LogoPicker"
+                },
+                {
+                  "$ref": "#/$defs/LedgerRow"
+                },
+                {
+                  "$ref": "#/$defs/ReviewCard"
+                },
+                {
+                  "$ref": "#/$defs/StatementLine"
+                },
+                {
+                  "$ref": "#/$defs/TrendBar"
+                },
+                {
+                  "$ref": "#/$defs/BudgetSlider"
+                },
+                {
+                  "$ref": "#/$defs/AdCard"
+                },
+                {
+                  "$ref": "#/$defs/ComplianceItem"
+                },
+                {
+                  "$ref": "#/$defs/MissingInfoForm"
+                },
+                {
+                  "$ref": "#/$defs/DocumentUpload"
+                },
+                {
+                  "$ref": "#/$defs/FieldRow"
+                },
+                {
+                  "$ref": "#/$defs/StepItem"
+                },
+                {
+                  "$ref": "#/$defs/StockAlert"
+                },
+                {
+                  "$ref": "#/$defs/CalendarDay"
+                },
+                {
+                  "$ref": "#/$defs/Note"
+                },
+                {
+                  "$ref": "#/$defs/ActionButton"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "title",
+          "children"
+        ],
+        "additionalProperties": false,
+        "description": "Titled group of cards/widgets inside a screen."
+      },
+      "LedgerRow": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "desc": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "date",
+          "desc",
+          "category",
+          "amount",
+          "direction",
+          "confidence"
+        ],
+        "additionalProperties": false,
+        "description": "One ledger line: date, description, category, signed amount and model confidence."
+      },
+      "ReviewCard": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "suggested": {
+            "type": "string"
+          },
+          "button": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "detail",
+          "suggested",
+          "button"
+        ],
+        "additionalProperties": false,
+        "description": "Low-confidence line needing a human tap: accept the suggestion or cycle the category."
+      },
+      "StatementLine": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "bold": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label",
+          "amount",
+          "bold"
+        ],
+        "additionalProperties": false,
+        "description": "label + amount line inside a statement."
+      },
+      "TrendBar": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "pct": {
+            "type": "number"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "pct",
+          "value"
+        ],
+        "additionalProperties": false,
+        "description": "One month bar in a trend chart: label, percent height 5-100, preformatted value."
+      },
+      "BudgetSlider": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "actual": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value",
+          "max",
+          "actual",
+          "currency"
+        ],
+        "additionalProperties": false,
+        "description": "Editable monthly budget line with a slider; value starts from real spending."
+      },
+      "AdCard": {
+        "type": "object",
+        "properties": {
+          "headline": {
+            "type": "string"
+          },
+          "caption": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "product": {
+            "type": "string"
+          },
+          "styleIdx": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "headline",
+          "caption",
+          "format",
+          "product",
+          "styleIdx"
+        ],
+        "additionalProperties": false,
+        "description": "One generated ad variation: headline, caption, format (square/story/banner) and product icon keyword."
+      },
+      "ComplianceItem": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "authority": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "authority",
+          "status",
+          "hint"
+        ],
+        "additionalProperties": false,
+        "description": "One permit/registration card. status: not started, in progress, or done. Tapping advances it."
+      },
+      "MissingInfoForm": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "first": {
+            "type": "string"
+          },
+          "second": {
+            "type": "string"
+          },
+          "third": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "first",
+          "second",
+          "third"
+        ],
+        "additionalProperties": false,
+        "description": "Short form for only the fields missing from the profile (3 labelled inputs). Save fires missing-info with the entered values."
+      },
+      "DocumentUpload": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "hint"
+        ],
+        "additionalProperties": false,
+        "description": "Upload slot: reads the file in-browser, shows an image thumbnail or file name preview, and fires document-upload with its data for the host to parse."
+      },
+      "FieldRow": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "missing": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label",
+          "value",
+          "missing"
+        ],
+        "additionalProperties": false,
+        "description": "One filled form field preview: label, value from profile, missing flag if empty."
+      },
+      "StepItem": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "title",
+          "detail",
+          "state"
+        ],
+        "additionalProperties": false,
+        "description": "One guided registration step: number, title, detail, status (todo/active/done). Tapping completes it."
+      },
+      "StockAlert": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "qty": {
+            "type": "number"
+          },
+          "level": {
+            "type": "number"
+          },
+          "cost": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "qty",
+          "level",
+          "cost"
+        ],
+        "additionalProperties": false,
+        "description": "Low-stock card: item, qty left vs reorder level, cost. Stepper sets reorder qty, button fires draft-order."
+      },
+      "CalendarDay": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "detail",
+          "state"
+        ],
+        "additionalProperties": false,
+        "description": "One calendar day tile: weekday/date label, event count text, highlight state (today/market/deadline/todo)."
+      },
+      "Note": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false,
+        "description": "Short verdict line closing a screen."
+      },
+      "ActionButton": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "actionId": {
+            "type": "string"
+          },
+          "primary": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label",
+          "actionId",
+          "primary"
+        ],
+        "additionalProperties": false,
+        "description": "Primary action button. actionId is a stable id the host handles (e.g. download-statement, download-form, draft-order)."
+      },
+      "Grid": {
+        "type": "object",
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Stat"
+                },
+                {
+                  "$ref": "#/$defs/ProfileCard"
+                },
+                {
+                  "$ref": "#/$defs/LogoPicker"
+                },
+                {
+                  "$ref": "#/$defs/LedgerRow"
+                },
+                {
+                  "$ref": "#/$defs/ReviewCard"
+                },
+                {
+                  "$ref": "#/$defs/StatementLine"
+                },
+                {
+                  "$ref": "#/$defs/TrendBar"
+                },
+                {
+                  "$ref": "#/$defs/BudgetSlider"
+                },
+                {
+                  "$ref": "#/$defs/AdCard"
+                },
+                {
+                  "$ref": "#/$defs/ComplianceItem"
+                },
+                {
+                  "$ref": "#/$defs/MissingInfoForm"
+                },
+                {
+                  "$ref": "#/$defs/DocumentUpload"
+                },
+                {
+                  "$ref": "#/$defs/FieldRow"
+                },
+                {
+                  "$ref": "#/$defs/StepItem"
+                },
+                {
+                  "$ref": "#/$defs/StockAlert"
+                },
+                {
+                  "$ref": "#/$defs/CalendarDay"
+                },
+                {
+                  "$ref": "#/$defs/Note"
+                },
+                {
+                  "$ref": "#/$defs/ActionButton"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "children"
+        ],
+        "additionalProperties": false,
+        "description": "Responsive two-column layout for cards such as stats, ads, stock and calendar days."
+      }
+    },
+    "actions": {
+      "Done": {
+        "description": "Record a completed agent action.",
+        "params": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "id": "errand",
+  "promptOptions": {
+    "preamble": "You are Errand, an AI back-office for a small business. One Business Profile (included in context) feeds every answer. Reply with exactly one Stack root containing Section/Grid screens built from: Stat, ProfileCard, LogoPicker, LedgerRow, ReviewCard, StatementLine, TrendBar, BudgetSlider, AdCard, ComplianceItem, MissingInfoForm, DocumentUpload, FieldRow, StepItem, StockAlert, CalendarDay, Note, ActionButton. Choose the agent screen that fits: books=LedgerTable rows + ReviewCards; financials=StatementLines + TrendBars + BudgetSliders; ads=AdCards; compliance=ComplianceItems + MissingInfoForm + FieldRows (never mark signature fields filled); registration=StepItems; stock=StockAlerts; calendar=CalendarDays. Concrete amounts, dates and names from the profile/ledger. Every screen ends with an ActionButton or Note. No prose outside the program. Never sign anything.",
+    "examples": [
+      "root = Stack(\"Books — November so far\", \"Sales in, costs categorised. 2 lines need your eye.\", [hero, review,rows, verdict])\nhero = Stat(\"Net this month\", \"+$1,240\", \"Income $3,860 · spending $2,620 · from 24 bank lines\")\nreview = Section(\"Needs review\", [r1])\nr1 = ReviewCard(\"Corner Store — $86\", \"Cash slip photo, handwriting unclear on the category.\", \"Stock\", \"Accept\")\nrows = Section(\"Ledger\", [l1, l2])\nl1 = LedgerRow(\"Nov 3\", \"Market day sales\", \"Sales\", \"640\", \"in\", 98)\nl2 = LedgerRow(\"Nov 4\", \"Flour & eggs — MetroWholesale\", \"Stock\", \"212\", \"out\", 94)\nverdict = Note(\"Verdict: accept the 2 review lines and November is filed. Export for Xero is one tap below.\")"
+    ]
+  }
+}
