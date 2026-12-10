@@ -203,14 +203,45 @@ const TrendBar = defineComponent({
   ),
 });
 
+const BarChart = defineComponent({
+  name: "BarChart", description: "Proportional bar chart: title, comma-separated month labels, comma-separated numeric values (same order), currency symbol. Heights are proportional to value with R y-axis ticks.",
+  props: z.object({ title: z.string(), labels: z.string(), values: z.string(), currency: z.string() }),
+  component: ({ props }) => {
+    const labs = props.labels.split(",").map((s) => s.trim()).filter(Boolean);
+    const vals = props.values.split(",").map((s) => Number(s) || 0);
+    const max = Math.max(...vals, 1);
+    const fmt = (n: number) => `${props.currency}${Math.round(n).toLocaleString("en-US")}`;
+    const ticks = [max, max / 2, 0];
+    return (
+      <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 16, padding: "14px 16px" }}>
+        <b style={{ fontSize: 14 }}>{props.title}</b>
+        <div style={{ display: "flex", gap: "6%", marginTop: 12, height: 220, alignItems: "stretch" }}>
+          <div aria-hidden style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", textAlign: "right", minWidth: 52, paddingBottom: 22, fontSize: 11, color: "#737373", fontWeight: 650 }}>
+            {ticks.map((t, i) => <span key={i}>{fmt(t)}</span>)}
+          </div>
+          <div style={{ flex: 1, display: "flex", alignItems: "flex-end", gap: 8, borderBottom: "2px solid #171717", borderLeft: "1px solid #e5e5e5", paddingLeft: 8, position: "relative" }}>
+            {vals.map((v, i) => (
+              <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%" }}>
+                <span style={{ fontSize: 11.5, fontWeight: 800, color: "#404040", marginBottom: 4, whiteSpace: "nowrap" }}>{fmt(v)}</span>
+                <div style={{ width: "72%", height: `${Math.max(3, (v / max) * 78)}%`, background: "#171717", borderRadius: "7px 7px 0 0" }} />
+                <span style={{ fontSize: 12, fontWeight: 700, color: "#525252", marginTop: 5, height: 17 }}>{labs[i] || ""}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  },
+});
+
 const BudgetSlider = defineComponent({
   name: "BudgetSlider", description: "Editable monthly budget line with a slider; value starts from real spending.",
-  props: z.object({ label: z.string(), value: z.number(), max: z.number(), actual: z.string(), currency: z.string() }),
+  props: z.object({ label: z.string(), value: z.number(), max: z.number(), actual: z.string(), currency: z.string().optional() }),
   component: ({ props }) => {
     const [v, setV] = useState(Math.round(props.value / 10) * 10);
     return (
       <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 14, padding: "12px 15px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between" }}><b style={{ fontSize: 14.5 }}>{props.label}</b><span style={{ fontWeight: 850 }}>{props.currency}{v.toLocaleString()}</span></div>
+        <div style={{ display: "flex", justifyContent: "space-between" }}><b style={{ fontSize: 14.5 }}>{props.label}</b><span style={{ fontWeight: 850 }}>{props.currency || "R"}{v.toLocaleString("en-US")}</span></div>
         <input type="range" min={0} max={props.max} step={10} value={v} onChange={(e) => setV(Number(e.target.value))} style={{ width: "100%", accentColor: "#171717", marginTop: 8 }} />
         <div style={{ fontSize: 12, color: "#737373" }}>Actual last month: {props.actual}</div>
       </div>
@@ -344,7 +375,7 @@ const StockAlert = defineComponent({
     return (
       <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 16, padding: "14px 16px" }}>
         <div style={{ display: "flex", justifyContent: "space-between" }}><b style={{ fontSize: 15 }}>{props.name}</b><span style={{ color: "#b91c1c", fontWeight: 800, fontSize: 13 }}>{props.qty} left · reorder at {props.level}</span></div>
-        <div style={{ color: "#737373", fontSize: 13, margin: "3px 0 11px" }}>Cost {props.cost} each · sales are eating stock daily</div>
+        <div style={{ color: "#737373", fontSize: 13, margin: "3px 0 11px" }}>Cost {props.cost} each{props.qty === 0 ? " · out of stock — order today" : props.qty <= props.level / 2 ? " · below half of reorder level" : ""}</div>
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <button aria-label={`Decrease ${props.name} quantity`} onClick={() => setN(Math.max(1, n - 1))} style={{ width: 34, height: 34, borderRadius: "50%", border: "1px solid #e5e5e5", background: "#fff", display: "grid", placeItems: "center", cursor: "pointer" }}><Minus size={15} /></button>
           <b style={{ minWidth: 64, textAlign: "center" }}>{n} to order</b>
@@ -381,7 +412,7 @@ const Note = defineComponent({
 
 /* ---------------- containers ---------------- */
 
-const Leaf = z.union([Stat.ref, ProfileCard.ref, LogoPicker.ref, LedgerRow.ref, ReviewCard.ref, StatementLine.ref, TrendBar.ref, BudgetSlider.ref, AdCard.ref, ComplianceItem.ref, MissingInfoForm.ref, DocumentUpload.ref, FieldRow.ref, StepItem.ref, StockAlert.ref, CalendarDay.ref, Note.ref, ActionButton.ref]);
+const Leaf = z.union([Stat.ref, ProfileCard.ref, LogoPicker.ref, LedgerRow.ref, ReviewCard.ref, StatementLine.ref, TrendBar.ref, BarChart.ref, BudgetSlider.ref, AdCard.ref, ComplianceItem.ref, MissingInfoForm.ref, DocumentUpload.ref, FieldRow.ref, StepItem.ref, StockAlert.ref, CalendarDay.ref, Note.ref, ActionButton.ref]);
 
 const Section = defineComponent({
   name: "Section", description: "Titled group of cards/widgets inside a screen.",
@@ -426,7 +457,7 @@ const doneAction = defineAction({
 export const library = createLibrary({
   id: "errand",
   root: "Stack",
-  components: [Stack, Section, Grid, Stat, ProfileCard, LogoPicker, LedgerRow, ReviewCard, StatementLine, TrendBar, BudgetSlider, AdCard, ComplianceItem, MissingInfoForm, DocumentUpload, FieldRow, StepItem, StockAlert, CalendarDay, Note, ActionButton],
+  components: [Stack, Section, Grid, Stat, ProfileCard, LogoPicker, LedgerRow, ReviewCard, StatementLine, TrendBar, BarChart, BudgetSlider, AdCard, ComplianceItem, MissingInfoForm, DocumentUpload, FieldRow, StepItem, StockAlert, CalendarDay, Note, ActionButton],
   actions: [doneAction],
 });
 

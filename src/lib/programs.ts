@@ -28,15 +28,34 @@ export const SEED_LEDGER: LedgerLine[] = [
   { date: "15 Nov", desc: "Online order — birthday cake", category: "Sales", amount: 480, dir: "in", conf: 95 },
   { date: "17 Nov", desc: "Electricity top-up", category: "Utilities", amount: 120, dir: "out", conf: 89 },
   { date: "19 Nov", desc: "Bank fees", category: "Bank fees", amount: 45, dir: "out", conf: 99 },
+  { date: "1 Dec 2026", desc: "Saturday market sales", category: "Sales", amount: 480, dir: "in", conf: 98 },
+  { date: "2 Dec 2026", desc: "Flour & butter — MetroWholesale", category: "Stock", amount: 184, dir: "out", conf: 94 },
+  { date: "3 Dec 2026", desc: "Online order — choc-chip cookies", category: "Sales", amount: 195, dir: "in", conf: 96 },
+  { date: "5 Dec 2026", desc: "Stall fees — Kalk Bay market", category: "Market fees", amount: 300, dir: "out", conf: 96 },
+  { date: "6 Dec 2026", desc: "Saturday market sales", category: "Sales", amount: 640, dir: "in", conf: 98 },
+  { date: "7 Dec 2026", desc: "Petrol — supplier run", category: "Transport", amount: 130, dir: "out", conf: 92 },
+  { date: "8 Dec 2026", desc: "Packaging — cake boxes & bags", category: "Packaging", amount: 96, dir: "out", conf: 93 },
+  { date: "9 Dec 2026", desc: "Bank fees", category: "Bank fees", amount: 35, dir: "out", conf: 99 },
 ];
+
+/** THE money formatter: R1,931 · −R212 (minus before the R) · +R704. Used everywhere. */
+export function formatMoney(n: number, cur = "R", signed = false): string {
+  const v = Math.round(Math.abs(n)).toLocaleString("en-US");
+  if (n < 0) return `−${cur}${v}`;
+  return signed ? `+${cur}${v}` : `${cur}${v}`;
+}
+const MONTH_IDX: Record<string, number> = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+export function lineMonth(date: string): number { const m = String(date).match(/Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec/); return m ? MONTH_IDX[m[0]] : new Date().getMonth(); }
+export function linesForMonth(lines: LedgerLine[], monthIdx: number): LedgerLine[] { return lines.filter((l) => lineMonth(l.date) === monthIdx); }
 
 const q = (s: string) => `"${String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
-export type AgentId = "overview" | "profile" | "books" | "financials" | "ads" | "compliance" | "registration" | "stock" | "calendar";
+export type AgentId = "overview" | "profile" | "books" | "financials" | "ads" | "compliance" | "registration" | "stock" | "calendar" | "answer";
 
 export function classify(prompt: string): AgentId {
   const p = prompt.toLowerCase();
   if (/(logo|profile|brand|business details|setup|onboard)/.test(p)) return "profile";
+  if (/(what did i (make|earn)|how much did i (make|earn)|last month|last month.*(make|earn|made)|earnings|did i make)/.test(p)) return "answer";
   if (/(financ|budget|income statement|profit|balance sheet|cash flow|trend|vat return)/.test(p)) return "financials";
   if (/(ledger|book|categor|bank|statement|receipt|slip|expense|spent|sales log)/.test(p)) return "books";
   if (/(ad|advert|promo|marketing|instagram|poster|product photo)/.test(p)) return "ads";
@@ -48,12 +67,12 @@ export function classify(prompt: string): AgentId {
   return "overview";
 }
 
-const money = (n: number, cur = "R") => `${cur}${Math.round(Math.abs(n)).toLocaleString()}`;
+const money = (n: number, cur = "R") => formatMoney(n, cur);
 const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 export function monthLabel(offset = 0): string { const d = new Date(); d.setMonth(d.getMonth() + offset); return MONTHS[d.getMonth()] || ""; }
 export function todayLabel(): string { const d = new Date(); return `${d.getDate()} ${MONTHS[d.getMonth()] || ""} ${d.getFullYear()}`; }
 
-export interface ProgramOpts { reviews?: string[]; permits?: Record<string, string>; regSteps?: { title: string; detail: string }[]; adBatch?: number; productName?: string; neuronsLeft?: number | null; stockItems?: { name: string; qty: number; par: number; unit: number }[]; userEvents?: { title: string; when: string; notes?: string }[] }
+export interface ProgramOpts { reviews?: string[]; permits?: Record<string, string>; regSteps?: { title: string; detail: string }[]; adBatch?: number; productName?: string; neuronsLeft?: number | null; cloudflareConfigured?: boolean; stockItems?: { name: string; qty: number; par: number; unit: number }[]; userEvents?: { title: string; when: string; notes?: string }[] }
 export function programFor(prompt: string, profile: BusinessProfile, extra: LedgerLine[] = [], data?: ImportedData, opts: ProgramOpts = {}): string {
   const { reviews = [], permits = {}, regSteps, adBatch = 0, productName, neuronsLeft, stockItems, userEvents } = opts;
   const agent = classify(prompt);
@@ -66,7 +85,8 @@ export function programFor(prompt: string, profile: BusinessProfile, extra: Ledg
     case "registration": return registrationProgram(profile, regSteps);
     case "stock": return stockProgram(profile, extra, stockItems || []);
     case "calendar": return calendarProgram(profile, data, userEvents || []);
-    default: return overviewProgram(profile, extra, data);
+    case "answer": return earningsProgram(profile, extra);
+    default: return overviewProgram(profile, extra, data, opts);
   }
 }
 
@@ -76,14 +96,19 @@ function totals(lines: LedgerLine[]) {
   return { inc, out, net: inc - out };
 }
 
-function overviewProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedData): string {
-  const t = totals([...SEED_LEDGER, ...extra]);
+function overviewProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedData, opts: ProgramOpts = {}): string {
+  const all = [...extra, ...SEED_LEDGER];
+  const thisMonth = linesForMonth(all, new Date().getMonth());
+  const t = totals(thisMonth.length ? thisMonth : all);
+  const reviewLeft = 2 - (opts.reviews || []).length;
+  const stockAll = [...DEMO_STOCK, ...(opts.stockItems || [])];
+  const low = stockAll.filter((s) => s.qty <= s.par / 2);
   return [
     `root = Stack(${q("Good morning, " + p.name)}, "Today is ${todayLabel()}. One business profile feeds every agent. Pick a job — or ask for anything above.", [hero, agents, inbox, verdict])`,
     `hero = Grid([s1, s2, s3])`,
-    `s1 = Stat("${monthLabel()} net", "${t.net >= 0 ? "+" : "-"}${money(t.net, p.currency)}", "Sales ${money(t.inc, p.currency)} · costs ${money(t.out, p.currency)}")`,
-    `s2 = Stat("Needs review", "2 lines", "Low-confidence bank lines waiting for one tap")`,
-    `s3 = Stat("Low stock", "3 items", "Flour, eggs and butter — reorder before Saturday")`,
+    `s1 = Stat("${monthLabel()} net", "${formatMoney(t.net, p.currency, true)}", "Sales ${money(t.inc, p.currency)} · costs ${money(t.out, p.currency)}")`,
+    `s2 = Stat("Needs review", "${Math.max(0, reviewLeft)} lines", "${reviewLeft > 0 ? "Low-confidence bank lines waiting for one tap" : "All review lines accepted"}")`,
+    `s3 = Stat("Low stock", "${low.length} items", "${low.length ? low.slice(0, 3).map((s) => s.name.split(" (")[0]).join(", ") : "Nothing below reorder level"}")`,
     `agents = Section("Your agents", [a1, a2, a3, a4, a5])`,
     `a1 = ActionButton("Open the books", "goto-books", true)`,
     `a2 = ActionButton("Financials & budget", "goto-financials", false)`,
@@ -107,7 +132,8 @@ function profileProgram(p: BusinessProfile): string {
 }
 
 function booksProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedData, accepted: string[] = []): string {
-  const lines = [...extra, ...SEED_LEDGER];
+  const all = [...extra, ...SEED_LEDGER];
+  const lines = linesForMonth(all, new Date().getMonth());
   const t = totals(lines);
   const rows = lines.slice(0, 7).map((l, i) => `l${i} = LedgerRow(${q(l.date)}, ${q(l.desc)}, ${q(l.category)}, ${q(money(l.amount, p.currency))}, ${q(l.dir)}, ${l.conf})`);
   const importedNote = data && data.txns.length ? `${data.txns.length} lines from your imported statement are filed below.` : `Seeded ${monthLabel()} lines — import a statement or snap a slip to add yours.`;
@@ -116,8 +142,8 @@ function booksProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedDa
     `hero = Grid([s1, s2, s3])`,
     `s1 = Stat("Money in", "${money(t.inc, p.currency)}", "from ${lines.filter((l) => l.dir === "in").length} lines")`,
     `s2 = Stat("Money out", "${money(t.out, p.currency)}", "all spending this month")`,
-    `s3 = Stat("Net", "${t.net >= 0 ? "+" : "-"}${money(t.net, p.currency)}", "money in minus money out")`,
-    `${accepted.length >= 2 ? `review = Note("All review lines accepted — saved.")` : `review = Section("Needs your eyes", [${accepted.includes("Corner Store cash slip") ? "" : "r1, "}${accepted.includes("Neighbour payment") ? "" : "r2"}])`}`,
+    `s3 = Stat("Net", "${formatMoney(t.net, p.currency, true)}", "money in minus money out")`,
+    `${accepted.length >= 2 ? `review = Note("All review lines accepted — saved.")` : `review = Section("Needs your eyes", [${[accepted.includes("Corner Store cash slip") ? null : "r1", accepted.includes("Neighbour payment") ? null : "r2"].filter(Boolean).join(", ")}])`}`,
     `r1 = ReviewCard("Corner Store cash slip — ${money(86, p.currency)}", "Photo of a till slip. Category read at 61% — a cash sale, likely.", "Sales", "Accept")`,
     `r2 = ReviewCard("Neighbour payment — ${money(150, p.currency)}", "Bank line with no reference. Wages, or a loan repaid?", "Wages", "Accept")`,
     `upload = Section("Add proof", [up])`,
@@ -125,45 +151,79 @@ function booksProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedDa
     `rows = Section("Ledger", [${lines.slice(0, 7).map((_, i) => `l${i}`).join(", ")}])`,
     ...rows,
     `actions = ActionButton("Export CSV for Xero / Sage / QuickBooks", "export-csv", true)`,
-    `verdict = Note("Verdict: accept the 2 review lines and ${monthLabel()} files itself. Nothing to type twice — sales here also cut your stock.")`,
+    `verdict = Note(${q(accepted.length >= 2 ? `Verdict: all review lines accepted — ${monthLabel()} files itself.` : `Verdict: accept the ${2 - accepted.length} review line${2 - accepted.length === 1 ? "" : "s"} and ${monthLabel()} files itself. Nothing to type twice — sales here also cut your stock.`)} )`,
   ].join("\n");
 }
 
 function financialsProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedData): string {
-  const lines = [...extra, ...SEED_LEDGER]; const t = totals(lines);
+  const all = [...extra, ...SEED_LEDGER];
+  const lines = linesForMonth(all, new Date().getMonth());
+  const t = totals(lines);
   const by = (cat: string) => lines.filter((l) => l.category === cat && l.dir === "out").reduce((s, l) => s + l.amount, 0);
+  const cur = p.currency;
+  const trendVals = [1197, 1429, 1352, 1757, 1931];
+  const trendLabels = ["Jul", "Aug", "Sep", "Oct", "Nov"];
+  if (new Date().getMonth() === 11) { trendVals.push(t.inc); trendLabels.push("Dec"); }
+  const budgetCats: [string, number][] = [["Stock", by("Stock")], ["Packaging", by("Packaging")], ["Market fees", by("Market fees")], ["Transport", by("Transport")], ["Bank fees", by("Bank fees")]];
   return [
-    `root = Stack("Financials & budget", "Built live from your ledger — ${lines.length} lines. Export carries your logo and brand colour.", [hero, stmt, trend, budget, actions, verdict])`,
+    `root = Stack("Financials & budget", "Built live from your ledger — ${lines.length} lines this month. Export carries your logo and brand colour.", [hero, stmt, trend, budget, actions, verdict])`,
     `hero = Grid([s1, s2, s3])`,
-    `s1 = Stat("Revenue", "${money(t.inc, p.currency)}", "this month")`,
-    `s2 = Stat("Gross profit", "${money(Math.max(0, t.inc - by("Stock")), p.currency)}", "after stock costs")`,
-    `s3 = Stat("Net", "${t.net >= 0 ? "+" : "-"}${money(t.net, p.currency)}", "cash flow summary below")`,
+    `s1 = Stat("Revenue", "${money(t.inc, cur)}", "this month")`,
+    `s2 = Stat("Gross profit", "${money(Math.max(0, t.inc - by("Stock")), cur)}", "after stock costs")`,
+    `s3 = Stat("Net", "${formatMoney(t.net, cur, true)}", "cash flow summary below")`,
     `stmt = Section("Income statement — ${monthLabel()}", [i1, i2, i3, i4, i5])`,
-    `i1 = StatementLine("Sales revenue", "${money(t.inc, p.currency)}", false)`,
-    `i2 = StatementLine("Cost of sales (stock)", "-${money(by("Stock"), p.currency)}", false)`,
-    `i3 = StatementLine("Market fees, transport, wages & utilities", "-${money(by("Market fees") + by("Rent") + by("Transport") + by("Wages") + by("Utilities"), p.currency)}", false)`,
-    `i4 = StatementLine("Bank fees & other", "-${money(by("Bank fees") + by("Other"), p.currency)}", false)`,
-    `i5 = StatementLine("Net profit", "${money(t.net, p.currency)}", true)`,
-    `trend = Grid([t1, t2, t3, t4, t5])`,
-    `t1 = TrendBar("Jul", 55, "${money(t.inc * .62, p.currency)}")`,
-    `t2 = TrendBar("Aug", 68, "${money(t.inc * .74, p.currency)}")`,
-    `t3 = TrendBar("Sep", 61, "${money(t.inc * .7, p.currency)}")`,
-    `t4 = TrendBar("Oct", 84, "${money(t.inc * .91, p.currency)}")`,
-    `t5 = TrendBar("Nov", 100, "${money(t.inc, p.currency)}")`,
-    `budget = Section("Budget — ${monthLabel(1)} (drag to edit)", [b1, b2, b3, b4])`,
-    `b1 = BudgetSlider("Stock", ${Math.round(by("Stock") * 1.1)}, ${Math.round(by("Stock") * 2.2) || 600}, "${money(by("Stock"), p.currency)}")`,
-    `b2 = BudgetSlider("Stall rent & fees", ${by("Rent")}, ${Math.max(600, by("Rent") * 2)}, "${money(by("Rent"), p.currency)}")`,
-    `b3 = BudgetSlider("Transport", ${by("Transport")}, ${Math.max(400, by("Transport") * 2)}, "${money(by("Transport"), p.currency)}")`,
-    `b4 = BudgetSlider("Wages", ${by("Wages")}, ${Math.max(800, by("Wages") * 2)}, "${money(by("Wages"), p.currency)}")`,
+    `i1 = StatementLine("Sales revenue", "${money(t.inc, cur)}", false)`,
+    `i2 = StatementLine("Cost of sales (stock)", "${formatMoney(-by("Stock"), cur)}", false)`,
+    `i3 = StatementLine("Market fees, transport, wages & utilities", "${formatMoney(-(by("Market fees") + by("Rent") + by("Transport") + by("Wages") + by("Utilities")), cur)}", false)`,
+    `i4 = StatementLine("Bank fees, packaging & other", "${formatMoney(-(by("Bank fees") + by("Packaging") + by("Other")), cur)}", false)`,
+    `i5 = StatementLine("Net profit", "${formatMoney(t.net, cur, true)}", true)`,
+    `trend = BarChart("Sales by month", ${q(trendLabels.join(","))}, ${q(trendVals.join(","))}, ${q(cur)})`,
+    `budget = Section("Budget — ${monthLabel(1)} (drag to edit)", [${budgetCats.map((_, i) => `b${i + 1}`).join(", ")}])`,
+    ...budgetCats.map(([label, actual], i) => { const v = actual > 0 ? Math.round(actual * 1.1) : 150; return `b${i + 1} = BudgetSlider(${q(label)}, ${v}, ${Math.max(400, v * 2)}, ${q(money(actual, cur))}, ${q(cur)})`; }),
     `actions = ActionButton("Download branded income statement (PDF)", "download-statement", true)`,
-    `verdict = Note("Verdict: ${monthLabel()} made ${money(t.net, p.currency)}. The ${monthLabel(1)} budget is set from real spending — tweak any slider and export.")`,
+    `verdict = Note("Verdict: ${monthLabel()} made ${formatMoney(t.net, cur, true)}. The ${monthLabel(1)} budget is set from real spending — tweak any slider and export.")`,
   ].join("\n");
 }
 
+/** Deterministic answer card for "what did I make last month?" — computed from the ledger, never typed by a model. */
+export function earningsProgram(p: BusinessProfile, extra: LedgerLine[] = []): string {
+  const all = [...extra, ...SEED_LEDGER];
+  const now = new Date(); const prevIdx = (now.getMonth() + 11) % 12;
+  const prevLabel = MONTHS[prevIdx];
+  const lines = linesForMonth(all, prevIdx);
+  const sales = lines.filter((l) => l.dir === "in");
+  const costs = lines.filter((l) => l.dir === "out");
+  const inc = sales.reduce((s, l) => s + l.amount, 0);
+  const out = costs.reduce((s, l) => s + l.amount, 0);
+  const top = [...sales].sort((a, b) => b.amount - a.amount).slice(0, 3);
+  const byCat = (c: string) => costs.filter((l) => l.category === c).reduce((s, l) => s + l.amount, 0);
+  return [
+    `root = Stack(${q(`${prevLabel} earnings for ${p.name}`)}, ${q(`Last month (${prevLabel} ${now.getFullYear()}) from your ledger — ${lines.length} lines. Today is ${todayLabel()}.`)}, [hero, stmt, topsec, act, verdict])`,
+    `hero = Grid([s1, s2, s3])`,
+    `s1 = Stat("Sales — ${prevLabel}", "${money(inc, p.currency)}", "from ${sales.length} sale lines")`,
+    `s2 = Stat("Costs — ${prevLabel}", "${formatMoney(-out, p.currency)}", "stock, fees, transport, wages")`,
+    `s3 = Stat("Net — ${prevLabel}", "${formatMoney(inc - out, p.currency, true)}", "sales minus costs")`,
+    `stmt = Section("Income statement — ${prevLabel}", [i1, i2, i3, i4, i5])`,
+    `i1 = StatementLine("Sales revenue", "${money(inc, p.currency)}", false)`,
+    `i2 = StatementLine("Cost of sales (stock)", "${formatMoney(-byCat("Stock"), p.currency)}", false)`,
+    `i3 = StatementLine("Market fees, transport, wages & utilities", "${formatMoney(-(byCat("Market fees") + byCat("Transport") + byCat("Wages") + byCat("Utilities") + byCat("Rent")), p.currency)}", false)`,
+    `i4 = StatementLine("Bank fees & other", "${formatMoney(-(byCat("Bank fees") + byCat("Other")), p.currency)}", false)`,
+    `i5 = StatementLine("Net profit — ${prevLabel}", "${formatMoney(inc - out, p.currency, true)}", true)`,
+    `topsec = Section("Top sales — ${prevLabel}", [${top.map((_, i) => `t${i}`).join(", ")}])`,
+    ...top.map((l, i) => `t${i} = LedgerRow(${q(l.date)}, ${q(l.desc)}, ${q(l.category)}, ${q(money(l.amount, p.currency))}, "in", ${l.conf})`),
+    `verdict = Note(${q(`Verdict: ${prevLabel} net was ${formatMoney(inc - out, p.currency, true)} on sales of ${money(inc, p.currency)} — computed from your ledger lines, nothing typed twice.`)})`,
+    `act = ActionButton("Open Financials & budget", "goto-financials", true)`,
+  ].join("\n");
+}
+function adsNeuronLine(neuronsLeft?: number | null): string {
+  if (neuronsLeft == null) return "AI images left today: checking…";
+  if (neuronsLeft <= 0) return "Today's free image credits are used up. Showing your saved designs; new ones unlock at 02:00 SAST.";
+  return `AI images left today: ${Math.floor(neuronsLeft)}`;
+}
 function adsProgram(p: BusinessProfile, batch = 0, productName?: string, neuronsLeft?: number | null): string {
   const heads = [["Fresh at the Saturday market","Still warm. Still here.","New batch Saturdays","Market day · Kalk Bay"],["Baked Friday. Gone by Saturday.","Weekend cakes — pre-order now","20 loaves only","Stall 4 · follow the smell"]];
   const H = heads[batch % heads.length];
-  const neuronLine = neuronsLeft == null ? "Image credits (Cloudflare) not configured — SVG ads still download." : `${neuronsLeft} ad images left today (Cloudflare free tier resets 00:00 UTC).`;
+  const neuronLine = adsNeuronLine(neuronsLeft);
   return [
     `root = Stack("Ad agent", "Your real product photos + logo + brand = four ready variations. Pick photos in Product Library, generate, then click any ad to enlarge or Edit it.", [hero, nline, upload, genrow, verdict])`,
     `hero = Stat("Saturday market", "2 days away", "Post today and the stall sells out by 11am — last week did")`,

@@ -135,6 +135,7 @@ export default function Page() {
   const initializedRef = useRef(false);
   const [thesysCalls, setThesysCalls] = useState<number>(() => { try { const u = JSON.parse(localStorage.getItem("errand-thesys-usage") || "{}"); return u.month === new Date().toISOString().slice(0, 7) ? (u.count || 0) : 0; } catch { return 0; } });
   const runRef = useRef(0);
+  const activeRuns = useRef(0);
   const lastPrompt = useRef("What needs me today?");
 
   useEffect(() => {
@@ -167,6 +168,7 @@ export default function Page() {
     setHydrated(true);
     fetch("/api/health").then((r) => r.json()).then((h) => {
       if (Array.isArray(h.missing)) setMissingKeys(h.missing);
+      if (typeof h.neuronsLeftToday === "number") setNeuronsLeft(h.neuronsLeftToday); else if (typeof h.cloudflareNeuronsToday === "number") setNeuronsLeft(Math.max(0, 10000 - h.cloudflareNeuronsToday));
       if (h.googleConfigured) setGoogleOn(false);
     }).catch(() => setMissingKeys(["server health endpoint unreachable"]));
     const q = new URLSearchParams(location.search);
@@ -201,21 +203,21 @@ export default function Page() {
     } else {
       setProgram(local);
     }
-    setStreaming(true);
-    const pushAgent = (spec: string) => { if (inThread) setThread((t) => { const n = [...t]; for (let i = n.length - 1; i >= 0; i--) { if (n[i].role === "agent") { n[i] = { ...n[i], program: spec }; break; } } return n; }); else setProgram(spec); };
+    activeRuns.current++; setStreaming(true);
+    const pushAgent = (spec: string) => { if (!spec.trim()) return; if (inThread) setThread((t) => { const n = [...t]; for (let i = n.length - 1; i >= 0; i--) { if (n[i].role === "agent") { n[i] = { ...n[i], program: spec }; break; } } return n; }); else setProgram(spec); };
     try {
       // 2) Cache: same screen + same data hash -> show cached spec instantly, no agent run.
       if (!inThread && !meta?.force) {
         const { idbGetScreen } = await import("@/lib/idb");
         const cached = await idbGetScreen(screenId);
         if (runRef.current !== runId) return;
-        if (cached && cached.hash === hash && cached.spec.trim()) { setProgram(cached.spec); setStreaming(false); setStatus(null); return; }
+        if (cached && cached.hash === hash && cached.spec.trim()) { setProgram(cached.spec); setStatus(null); return; }
       }
       // 3) Agent refresh in background with a hard 12s timeout; shell stays on any failure.
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 12000);
       try {
-        const res = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ prompt, profile: p, context: { txns: impx.txns, events: impx.events, emails: impx.emails, stock: [...DEMO_STOCK, ...userStock], neuronsLeft } }) });
+        const res = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ prompt, profile: p, context: { txns: impx.txns, events: impx.events, emails: impx.emails, stock: [...DEMO_STOCK, ...userStock], neuronsLeft, ledgerExtra: exx, reviews: optx.reviews || [] } }) });
         clearTimeout(timer);
         if (!res.ok || !res.body) throw new Error(`Agent endpoint ${res.status}`);
         const m = res.headers.get("x-errand-mode") || ""; setMode(m);
@@ -225,16 +227,15 @@ export default function Page() {
           if (runRef.current !== runId) return;
           acc += dec.decode(value, { stream: true }); pushAgent(acc);
         }
-        if (!acc.trim()) throw new Error("empty");
-        if (!inThread) { const { idbPutScreen } = await import("@/lib/idb"); void idbPutScreen(screenId, acc, hash); }
-        setStatus(null);
+        if (!acc.trim()) { console.warn("[errand] agent stream empty — keeping local screen"); setStatus(null); }
+        else { if (!inThread) { const { idbPutScreen } = await import("@/lib/idb"); void idbPutScreen(screenId, acc, hash); } setStatus(null); }
       } catch (err) {
         clearTimeout(timer);
         if (runRef.current !== runId) return;
         const timedOut = err instanceof DOMException && err.name === "AbortError";
         setStatus({ tone: "error", msg: timedOut ? "Couldn't refresh in 12s — showing the saved screen." : "Couldn't refresh — showing the saved screen.", retry: () => void run(prompt, p, exx, impx, optx, { ...meta, force: true }) });
       }
-    } finally { if (runRef.current === runId) setStreaming(false); }
+    } finally { activeRuns.current = Math.max(0, activeRuns.current - 1); setStreaming(activeRuns.current > 0); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile, extra, imported, optsFor, neuronsLeft, userStock, userEvents, reviews]);
 
@@ -263,7 +264,7 @@ export default function Page() {
             if (!existing) await idbPutScreen(a.id, programFor(a.prompt, profile, extra, imported, optsFor()), hash);
             const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 12000);
             try {
-              const res = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ prompt: a.prompt, profile, context: { txns: imported.txns, events: imported.events, emails: imported.emails, stock: [...DEMO_STOCK, ...userStock], neuronsLeft } }) });
+              const res = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ prompt: a.prompt, profile, context: { txns: imported.txns, events: imported.events, emails: imported.emails, stock: [...DEMO_STOCK, ...userStock], neuronsLeft, ledgerExtra: extra, reviews } }) });
               if (res.ok && res.body) { const txt = await res.text(); if (txt.trim()) await idbPutScreen(a.id, txt, hash); }
             } catch { /* shell cache already stored */ } finally { clearTimeout(t); }
           } catch { /* background warm only */ }
@@ -368,7 +369,7 @@ export default function Page() {
     } catch (e) { fail("connect-google", e instanceof Error ? e.message : "Google fetch failed."); }
   }
 
-  const goAgent = (a: (typeof AGENTS)[number]) => { setActive(a.id); setThreadMode(false); void run(a.prompt, profile || undefined, undefined, undefined, undefined, { screenId: a.id }); };
+  const goAgent = (a: (typeof AGENTS)[number]) => { setActive(a.id); setThreadMode(false); setDone([]); store.set(store.keys.done, []); setShowDone(false); setStatus(null); void run(a.prompt, profile || undefined, undefined, undefined, undefined, { screenId: a.id }); };
 
   // ---- errand-action handler: every branch resolves loading -> success-on-screen or error+retry ----
   useEffect(() => {
@@ -665,8 +666,8 @@ export default function Page() {
           <form onSubmit={(e) => { e.preventDefault(); if (input.trim()) void run(input, undefined, undefined, undefined, undefined, { inThread: true }); }} className="dl-in" style={{ display: "flex", alignItems: "center", gap: 6, background: "#fff", border: "1px solid #e5e5e5", borderRadius: 999, padding: 6, boxShadow: "0 14px 36px rgba(0,0,0,.07)" }}>
             <span style={{ paddingLeft: 12, color: "#737373", display: "grid", placeItems: "center" }}><Sparkles size={17} /></span>
             <input ref={undefined} value={input} onChange={(e) => setInput(e.target.value)} placeholder={`Ask anything — try “make an ad for Saturday” or “show the budget”…`} style={{ flex: 1, border: 0, outline: "none", background: "transparent", padding: "9px 6px", fontSize: 15, minWidth: 0 }} />
-            <button type="submit" disabled={streaming} aria-label="Ask" style={{ display: "flex", alignItems: "center", gap: 7, border: 0, borderRadius: 999, padding: "11px 20px", fontWeight: 800, fontSize: 14.5, cursor: streaming ? "default" : "pointer", background: streaming ? "#d4d4d4" : "#171717", color: "#fff", flex: "0 0 auto" }}>
-              {streaming ? "Working…" : <>Ask <ArrowRight size={16} /></>}
+            <button type="submit" aria-label="Ask" aria-busy={streaming} style={{ display: "flex", alignItems: "center", gap: 7, border: 0, borderRadius: 999, padding: "11px 20px", fontWeight: 800, fontSize: 14.5, cursor: "pointer", background: "#171717", color: "#fff", flex: "0 0 auto" }}>
+              Ask <ArrowRight size={16} />
             </button>
           </form>
           <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>

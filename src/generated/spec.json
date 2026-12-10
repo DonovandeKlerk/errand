@@ -6,11 +6,11 @@
       "description": "Root of every Errand answer: a full agent screen with title, subtitle and sections. Always use Stack as root."
     },
     "Section": {
-      "signature": "Section(title: string, children: (Stat | ProfileCard | LogoPicker | LedgerRow | ReviewCard | StatementLine | TrendBar | BudgetSlider | AdCard | ComplianceItem | MissingInfoForm | DocumentUpload | FieldRow | StepItem | StockAlert | CalendarDay | Note | ActionButton)[])",
+      "signature": "Section(title: string, children: (Stat | ProfileCard | LogoPicker | LedgerRow | ReviewCard | StatementLine | TrendBar | BarChart | BudgetSlider | AdCard | ComplianceItem | MissingInfoForm | DocumentUpload | FieldRow | StepItem | StockAlert | CalendarDay | Note | ActionButton)[])",
       "description": "Titled group of cards/widgets inside a screen."
     },
     "Grid": {
-      "signature": "Grid(children: (Stat | ProfileCard | LogoPicker | LedgerRow | ReviewCard | StatementLine | TrendBar | BudgetSlider | AdCard | ComplianceItem | MissingInfoForm | DocumentUpload | FieldRow | StepItem | StockAlert | CalendarDay | Note | ActionButton)[])",
+      "signature": "Grid(children: (Stat | ProfileCard | LogoPicker | LedgerRow | ReviewCard | StatementLine | TrendBar | BarChart | BudgetSlider | AdCard | ComplianceItem | MissingInfoForm | DocumentUpload | FieldRow | StepItem | StockAlert | CalendarDay | Note | ActionButton)[])",
       "description": "Responsive two-column layout for cards such as stats, ads, stock and calendar days."
     },
     "Stat": {
@@ -41,8 +41,12 @@
       "signature": "TrendBar(label: string, pct: number, value: string)",
       "description": "One month bar in a trend chart: label, percent height 5-100, preformatted value."
     },
+    "BarChart": {
+      "signature": "BarChart(title: string, labels: string, values: string, currency: string)",
+      "description": "Proportional bar chart: title, comma-separated month labels, comma-separated numeric values (same order), currency symbol. Heights are proportional to value with R y-axis ticks."
+    },
     "BudgetSlider": {
-      "signature": "BudgetSlider(label: string, value: number, max: number, actual: string, currency: string)",
+      "signature": "BudgetSlider(label: string, value: number, max: number, actual: string, currency?: string)",
       "description": "Editable monthly budget line with a slider; value starts from real spending."
     },
     "AdCard": {
@@ -126,6 +130,9 @@
       "TrendBar": {
         "$ref": "#/$defs/TrendBar"
       },
+      "BarChart": {
+        "$ref": "#/$defs/BarChart"
+      },
       "BudgetSlider": {
         "$ref": "#/$defs/BudgetSlider"
       },
@@ -171,6 +178,7 @@
       "ReviewCard",
       "StatementLine",
       "TrendBar",
+      "BarChart",
       "BudgetSlider",
       "AdCard",
       "ComplianceItem",
@@ -344,6 +352,9 @@
                   "$ref": "#/$defs/TrendBar"
                 },
                 {
+                  "$ref": "#/$defs/BarChart"
+                },
+                {
                   "$ref": "#/$defs/BudgetSlider"
                 },
                 {
@@ -487,6 +498,31 @@
         "additionalProperties": false,
         "description": "One month bar in a trend chart: label, percent height 5-100, preformatted value."
       },
+      "BarChart": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "string"
+          },
+          "values": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "labels",
+          "values",
+          "currency"
+        ],
+        "additionalProperties": false,
+        "description": "Proportional bar chart: title, comma-separated month labels, comma-separated numeric values (same order), currency symbol. Heights are proportional to value with R y-axis ticks."
+      },
       "BudgetSlider": {
         "type": "object",
         "properties": {
@@ -510,8 +546,7 @@
           "label",
           "value",
           "max",
-          "actual",
-          "currency"
+          "actual"
         ],
         "additionalProperties": false,
         "description": "Editable monthly budget line with a slider; value starts from real spending."
@@ -767,6 +802,9 @@
                   "$ref": "#/$defs/TrendBar"
                 },
                 {
+                  "$ref": "#/$defs/BarChart"
+                },
+                {
                   "$ref": "#/$defs/BudgetSlider"
                 },
                 {
@@ -830,7 +868,7 @@
   },
   "id": "errand",
   "promptOptions": {
-    "preamble": "You are Errand, an AI back-office for a small business. One Business Profile (included in context) feeds every answer. Reply with exactly one Stack root containing Section/Grid screens built from: Stat, ProfileCard, LogoPicker, LedgerRow, ReviewCard, StatementLine, TrendBar, BudgetSlider, AdCard, ComplianceItem, MissingInfoForm, DocumentUpload, FieldRow, StepItem, StockAlert, CalendarDay, Note, ActionButton. Choose the agent screen that fits: books=LedgerTable rows + ReviewCards; financials=StatementLines + TrendBars + BudgetSliders; ads=AdCards; compliance=ComplianceItems + MissingInfoForm + FieldRows (never mark signature fields filled); registration=StepItems; stock=StockAlerts; calendar=CalendarDays. Concrete amounts, dates and names from the profile/ledger. Every screen ends with an ActionButton or Note. No prose outside the program. Never sign anything.",
+    "preamble": "You are Errand, an AI back-office for a small business. One Business Profile (included in context) feeds every answer. Reply with exactly one Stack root containing Section/Grid screens built from: Stat, ProfileCard, LogoPicker, LedgerRow, ReviewCard, StatementLine, TrendBar, BudgetSlider, AdCard, ComplianceItem, MissingInfoForm, DocumentUpload, FieldRow, StepItem, StockAlert, CalendarDay, Note, ActionButton. Choose the agent screen that fits: books=LedgerTable rows + ReviewCards; financials=StatementLines + TrendBars + BudgetSliders; ads=Stat + ActionButton generate-ads + Note (never AdCard placeholders — the host app renders the real generated ad gallery with lightbox and editor below the program); compliance=ComplianceItems + MissingInfoForm + FieldRows (never mark signature fields filled); registration=StepItems; stock=StockAlerts; calendar=CalendarDays. Concrete amounts, dates and names from the profile/ledger. Every screen ends with an ActionButton or Note. No prose outside the program. Never sign anything.",
     "examples": [
       "root = Stack(\"Books — November so far\", \"Sales in, costs categorised. 2 lines need your eye.\", [hero, review,rows, verdict])\nhero = Stat(\"Net this month\", \"+$1,240\", \"Income $3,860 · spending $2,620 · from 24 bank lines\")\nreview = Section(\"Needs review\", [r1])\nr1 = ReviewCard(\"Corner Store — $86\", \"Cash slip photo, handwriting unclear on the category.\", \"Stock\", \"Accept\")\nrows = Section(\"Ledger\", [l1, l2])\nl1 = LedgerRow(\"Nov 3\", \"Market day sales\", \"Sales\", \"640\", \"in\", 98)\nl2 = LedgerRow(\"Nov 4\", \"Flour & eggs — MetroWholesale\", \"Stock\", \"212\", \"out\", 94)\nverdict = Note(\"Verdict: accept the 2 review lines and November is filed. Export for Xero is one tap below.\")"
     ]
