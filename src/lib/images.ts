@@ -99,6 +99,12 @@ export async function generateImage(prompt: string, opts: { model?: string; widt
 export async function compositeAd(baseDataUrl: string, opts: { headline: string; logoDataUrl?: string; width: number; height: number; footer?: string }): Promise<string> {
   if (!stripDataUrl(baseDataUrl)) throw new Error("Generated ad image was malformed.");
   const { HEADLINE_FONT_B64 } = await import("./font-data");
+  // Convert text to SVG paths with opentype.js. librsvg on Vercel ignores @font-face
+  // data-URI fonts (renders tofu boxes), so <text> is not portable — paths always render.
+  const opentype = ((await import("opentype.js")) as { default: { parse: (buf: ArrayBuffer) => never } }).default;
+  const fontBuf = Buffer.from(HEADLINE_FONT_B64, "base64");
+  const font = opentype.parse(fontBuf.buffer.slice(fontBuf.byteOffset, fontBuf.byteOffset + fontBuf.byteLength) as ArrayBuffer) as unknown as { getPath: (t: string, x: number, y: number, s: number) => { toPathData: (n: number) => string }; getAdvanceWidth: (t: string, s: number) => number };
+  const textPath = (t: string, x: number, baseline: number, size: number, fill: string) => `<path d="${font.getPath(t, x, baseline, size).toPathData(1)}" fill="${fill}"/>`;
   const W = opts.width, H = opts.height;
   const margin = Math.round(W * 0.05);
   const footerText = (opts.footer || "").trim();
@@ -106,27 +112,25 @@ export async function compositeAd(baseDataUrl: string, opts: { headline: string;
   const headline = (opts.headline || "").trim();
   const fontSize = Math.round(W * 0.062);
   const lineH = Math.round(fontSize * 1.18);
-  const maxChars = Math.max(12, Math.floor((W - margin * 2) / (fontSize * 0.58)));
+  const maxTextW = W - margin * 2;
   const wrapped: string[] = [];
   for (const para of headline.split("\n")) {
     const words = para.split(/\s+/).filter(Boolean); let line = "";
-    for (const w of words) { if ((line + " " + w).trim().length > maxChars && line) { wrapped.push(line); line = w; } else line = (line + " " + w).trim(); }
+    for (const w of words) { const cand = (line + " " + w).trim(); if (line && font.getAdvanceWidth(cand, fontSize) > maxTextW) { wrapped.push(line); line = w; } else line = cand; }
     if (line) wrapped.push(line);
   }
   const lines = wrapped.slice(0, 3);
   const headBlockH = lines.length * lineH;
   const headY = H - fh - margin - headBlockH;
-  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const fontFace = `<style>@font-face{font-family:'DV';src:url(data:font/ttf;base64,${HEADLINE_FONT_B64}) format('truetype');} text{font-family:'DV';}</style>`;
-  const headSvg = lines.map((l, i) => `<text x="${margin + 3}" y="${headY + i * lineH + fontSize + 3}" font-size="${fontSize}" font-weight="700" fill="rgba(0,0,0,0.45)">${esc(l)}</text><text x="${margin}" y="${headY + i * lineH + fontSize}" font-size="${fontSize}" font-weight="700" fill="#ffffff">${esc(l)}</text>`).join("");
+  const headSvg = lines.map((l, i) => textPath(l, margin + 3, headY + i * lineH + fontSize + 3, fontSize, "rgba(0,0,0,0.45)") + textPath(l, margin, headY + i * lineH + fontSize, fontSize, "#ffffff")).join("");
   // Dark scrim behind the headline so white text stays readable over light photos (e.g. a white tablecloth).
-  const headW = Math.min(W - margin * 2, Math.ceil(Math.max(0, ...lines.map((l) => l.length)) * fontSize * 0.64)) + 32;
+  const headW = Math.min(maxTextW, Math.ceil(Math.max(0, ...lines.map((l) => font.getAdvanceWidth(l, fontSize))))) + 32;
   const scrimSvg = lines.length ? `<rect x="${margin - 16}" y="${headY - 14}" width="${headW}" height="${headBlockH + 28}" rx="18" fill="rgba(0,0,0,0.55)"/>` : "";
   // Shrink footer text to fit the bar instead of clipping long contact lines.
   let footSize = Math.round(fh * 0.32);
-  while (footSize > 12 && footerText.length * footSize * 0.56 > W - margin * 2) footSize -= 1;
-  const footSvg = footerText ? `<rect x="0" y="${H - fh}" width="${W}" height="${fh}" fill="#171717"/><text x="${margin}" y="${H - fh / 2 + Math.round(footSize * 0.36)}" font-size="${footSize}" fill="#ffffff">${esc(footerText)}</text>` : "";
-  const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${fontFace}${footSvg}${scrimSvg}${headSvg}</svg>`;
+  while (footSize > 12 && font.getAdvanceWidth(footerText, footSize) > maxTextW) footSize -= 1;
+  const footSvg = footerText ? `<rect x="0" y="${H - fh}" width="${W}" height="${fh}" fill="#171717"/>` + textPath(footerText, margin, H - fh / 2 + Math.round(footSize * 0.36), footSize, "#ffffff") : "";
+  const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${footSvg}${scrimSvg}${headSvg}</svg>`;
   const comps: { input: Buffer; left?: number; top?: number; gravity?: string }[] = [];
   if (opts.logoDataUrl) {
     try {
