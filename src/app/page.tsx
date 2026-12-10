@@ -8,7 +8,7 @@ import {
   Package, CalendarDays, Sparkles, ArrowRight, Check, AlertTriangle, RefreshCw, Link2, Unlink, Image as ImageIcon,
 } from "lucide-react";
 import { library } from "@/lib/errand-library";
-import { programFor, ledgerCSV, DEMO_PROFILE, SEED_LEDGER, DEMO_STOCK, monthLabel, type BusinessProfile, type LedgerLine, type AgentId, type ProgramOpts } from "@/lib/programs";
+import { programFor, classify, ledgerCSV, DEMO_PROFILE, SEED_LEDGER, DEMO_STOCK, monthLabel, type BusinessProfile, type LedgerLine, type AgentId, type ProgramOpts } from "@/lib/programs";
 import { parseBankCSV, parseICS, parseEmails, type ImportedData } from "@/lib/importers";
 import { downloadStatement, downloadFilledForm, downloadPurchaseOrder } from "@/lib/pdf";
 import { store } from "@/lib/store";
@@ -16,7 +16,7 @@ import { store } from "@/lib/store";
 type Done = { id: number; text: string; time: string };
 type ActionStatus = { tone: "loading" | "success" | "error"; msg: string; retry?: () => void } | null;
 type AdGen = { img: string; headline: string; caption: string; prompt?: string; suggestedPrompt?: string; cleanImg?: string; productName?: string; productIds?: string[]; mode?: string; hashtags?: string; cta?: string; sugHeadline?: string; sugCaption?: string; format?: string };
-type Product = { id: string; name: string; price: string; photo: string; cutout: string; use: boolean };
+type Product = { id: string; name: string; price: string; unit?: string; photo: string; cutout: string; use: boolean };
 type Weekly = { enabled: boolean; day: string; time: string };
 
 const AGENTS: { id: AgentId; label: string; prompt: string; icon: React.ReactNode }[] = [
@@ -109,6 +109,13 @@ export default function Page() {
   const [lbBusy, setLbBusy] = useState(false);
   const [lbScale, setLbScale] = useState(1);
   const lbPinch = useRef(0);
+  const [userStock, setUserStock] = useState<{ name: string; qty: number; par: number; unit: number }[]>([]);
+  const [userEvents, setUserEvents] = useState<{ title: string; when: string; notes?: string }[]>([]);
+  const [thread, setThread] = useState<{ role: "user" | "agent"; text?: string; program?: string }[]>([]);
+  const [threadMode, setThreadMode] = useState(false);
+  const [stockForm, setStockForm] = useState({ name: "", unit: "", par: "5", qty: "0", cost: "" });
+  const [eventForm, setEventForm] = useState({ title: "", date: "", time: "09:00", notes: "" });
+  const [profileForm, setProfileForm] = useState<{ name: string; phone: string; email: string; address: string; website: string; instagram: string; marketDay: string; marketTime: string } | null>(null);
   useEffect(() => {
     if (!lightbox) return;
     const onKey = (e: KeyboardEvent) => {
@@ -143,6 +150,9 @@ export default function Page() {
     setUploads(store.get(store.keys.uploads, []));
     setRegSteps(store.get(store.keys.regSteps, []));
     setSelectedIds(store.get("errand-selected-products", []));
+    setUserStock(store.get("errand-stock-user", []));
+    setUserEvents(store.get("errand-events-user", []));
+    setThread(store.get("errand-thread", []));
     void (async () => {
       const { idbGetProducts } = await import("@/lib/idb");
       const stored = await idbGetProducts();
@@ -165,61 +175,104 @@ export default function Page() {
   }, []);
 
   const optsFor = useCallback((o: Partial<ProgramOpts> = {}): ProgramOpts => ({
-    reviews, permits, regSteps: regSteps.length ? regSteps : undefined, productName: productName || undefined, neuronsLeft, ...o,
-  }), [reviews, permits, regSteps, productName, neuronsLeft]);
+    reviews, permits, regSteps: regSteps.length ? regSteps : undefined, productName: productName || undefined, neuronsLeft, stockItems: userStock, userEvents, ...o,
+  }), [reviews, permits, regSteps, productName, neuronsLeft, userStock, userEvents]);
 
-  const run = useCallback(async (promptRaw: string, prof?: BusinessProfile, ex?: LedgerLine[], imp?: ImportedData, opts?: ProgramOpts) => {
+  const dataHash = (p: BusinessProfile, ex: LedgerLine[], imp: ImportedData) => {
+    const str = JSON.stringify({ p, ex, imp, s: userStock, e: userEvents, r: reviews });
+    let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+    return `${str.length}:${(h >>> 0).toString(36)}`;
+  };
+  const run = useCallback(async (promptRaw: string, prof?: BusinessProfile, ex?: LedgerLine[], imp?: ImportedData, opts?: ProgramOpts, meta?: { screenId?: AgentId; inThread?: boolean; force?: boolean }) => {
     const prompt = promptRaw.trim(); const p = prof || profile; if (!prompt || !p) return;
+    const inThread = !!meta?.inThread;
+    const screenId: AgentId = meta?.screenId || classify(prompt);
     lastPrompt.current = prompt;
     const runId = ++runRef.current;
     setInput("");
-    const cacheKey = "errand-cache:" + prompt.toLowerCase().slice(0, 80);
-    let cached = "";
-    try { cached = localStorage.getItem(cacheKey) || ""; } catch {}
-    if (cached) { setProgram(cached); } else { setProgram(""); }
-    setStreaming(true);
-    const steps = ["Reading your profile…", "Checking the ledger…", "Building your screen…"];
-    let stepI = 0;
-    setStatus({ tone: "loading", msg: steps[0] });
-    const stepTimer = setInterval(() => { stepI = Math.min(stepI + 1, steps.length - 1); if (runRef.current === runId) setStatus({ tone: "loading", msg: steps[stepI] }); }, 4000);
     const exx = ex ?? extra, impx = imp ?? imported, optx = opts ?? optsFor();
-    const local = () => programFor(prompt, p, exx, impx, optx);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 25000);
+    const local = programFor(prompt, p, exx, impx, optx);
+    const hash = dataHash(p, exx, impx);
+    // 1) Instant shell: built-in local screen renders synchronously — never blank.
+    setThreadMode(inThread);
+    if (inThread) {
+      setThread((t) => [...t, { role: "user" as const, text: prompt }, { role: "agent" as const, program: local }].slice(-30));
+    } else {
+      setProgram(local);
+    }
+    setStreaming(true);
+    const pushAgent = (spec: string) => { if (inThread) setThread((t) => { const n = [...t]; for (let i = n.length - 1; i >= 0; i--) { if (n[i].role === "agent") { n[i] = { ...n[i], program: spec }; break; } } return n; }); else setProgram(spec); };
     try {
-      const res = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ prompt, profile: p, context: { txns: impx.txns, events: impx.events, emails: impx.emails, stock: DEMO_STOCK, neuronsLeft } }) });
-      clearTimeout(timer);
-      if (!res.ok || !res.body) throw new Error(`Agent endpoint ${res.status}`);
-      const m = res.headers.get("x-errand-mode") || ""; setMode(m);
-      if (m === "live") setThesysCalls((c) => { const n = c + 1; try { localStorage.setItem("errand-thesys-usage", JSON.stringify({ month: new Date().toISOString().slice(0, 7), count: n })); } catch {} return n; });
-      const reader = res.body.getReader(); const dec = new TextDecoder(); let acc = "";
-      for (;;) {
-        const { done: end, value } = await reader.read(); if (end) break;
+      // 2) Cache: same screen + same data hash -> show cached spec instantly, no agent run.
+      if (!inThread && !meta?.force) {
+        const { idbGetScreen } = await import("@/lib/idb");
+        const cached = await idbGetScreen(screenId);
         if (runRef.current !== runId) return;
-        acc += dec.decode(value, { stream: true }); setProgram(acc);
+        if (cached && cached.hash === hash && cached.spec.trim()) { setProgram(cached.spec); setStreaming(false); setStatus(null); return; }
       }
-      if (!acc.trim()) throw new Error("empty");
-      try { localStorage.setItem(cacheKey, acc); } catch {}
-      setStatus(null);
-    } catch (err) {
-      clearTimeout(timer);
-      if (runRef.current !== runId) return;
-      const timedOut = err instanceof DOMException && err.name === "AbortError";
-      setStatus({ tone: "error", msg: timedOut ? "The agent took longer than 25 seconds. Showing the last saved screen — tap Retry." : "Live agent unreachable — showing the built-in screen instead.", retry: () => void run(prompt, p, exx, impx, optx) });
-      if (!cached) {
-        const full = local(); const lines = full.split("\n");
-        for (let i = 0; i < lines.length; i++) { if (runRef.current !== runId) return; setProgram(lines.slice(0, i + 1).join("\n")); await new Promise((r) => setTimeout(r, 60)); }
+      // 3) Agent refresh in background with a hard 12s timeout; shell stays on any failure.
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      try {
+        const res = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ prompt, profile: p, context: { txns: impx.txns, events: impx.events, emails: impx.emails, stock: [...DEMO_STOCK, ...userStock], neuronsLeft } }) });
+        clearTimeout(timer);
+        if (!res.ok || !res.body) throw new Error(`Agent endpoint ${res.status}`);
+        const m = res.headers.get("x-errand-mode") || ""; setMode(m);
+        const reader = res.body.getReader(); const dec = new TextDecoder(); let acc = "";
+        for (;;) {
+          const { done: end, value } = await reader.read(); if (end) break;
+          if (runRef.current !== runId) return;
+          acc += dec.decode(value, { stream: true }); pushAgent(acc);
+        }
+        if (!acc.trim()) throw new Error("empty");
+        if (!inThread) { const { idbPutScreen } = await import("@/lib/idb"); void idbPutScreen(screenId, acc, hash); }
+        setStatus(null);
+      } catch (err) {
+        clearTimeout(timer);
+        if (runRef.current !== runId) return;
+        const timedOut = err instanceof DOMException && err.name === "AbortError";
+        setStatus({ tone: "error", msg: timedOut ? "Couldn't refresh in 12s — showing the saved screen." : "Couldn't refresh — showing the saved screen.", retry: () => void run(prompt, p, exx, impx, optx, { ...meta, force: true }) });
       }
-    } finally { clearInterval(stepTimer); clearTimeout(timer); }
-    if (runRef.current === runId) setStreaming(false);
-  }, [profile, extra, imported, optsFor, neuronsLeft]);
+    } finally { if (runRef.current === runId) setStreaming(false); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile, extra, imported, optsFor, neuronsLeft, userStock, userEvents, reviews]);
 
   const runLocal = useCallback((prompt: string, p: BusinessProfile, ex: LedgerLine[], imp: ImportedData, opts: ProgramOpts) => {
     lastPrompt.current = prompt; runRef.current++;
+    setThreadMode(false);
     setProgram(programFor(prompt, p, ex, imp, opts)); setStreaming(false); setMode("demo");
+    void (async () => { try { const { idbPutScreen } = await import("@/lib/idb"); /* local screens are the locked schema; cache writes happen in run() */ } catch { /* noop */ } })();
   }, []);
 
-  useEffect(() => { if (hydrated && profile && !initializedRef.current) { initializedRef.current = true; void run(`${monthLabel()} — what needs me today?`, profile); } }, [profile, hydrated]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (hydrated && profile && !initializedRef.current) { initializedRef.current = true; void run(`${monthLabel()} — what needs me today?`, profile, undefined, undefined, undefined, { screenId: "overview" }); } }, [profile, hydrated]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Prefetch: warm every screen's cache in the background, two at a time, without touching the UI.
+  const prefetchedRef = useRef(false);
+  useEffect(() => {
+    if (!hydrated || !profile || prefetchedRef.current) return; prefetchedRef.current = true;
+    void (async () => {
+      const { idbGetScreen, idbPutScreen } = await import("@/lib/idb");
+      const hash = dataHash(profile, extra, imported);
+      const queue = AGENTS.filter((a) => a.id !== "overview");
+      for (let i = 0; i < queue.length; i += 2) {
+        await Promise.all(queue.slice(i, i + 2).map(async (a) => {
+          try {
+            const existing = await idbGetScreen(a.id);
+            if (existing && existing.hash === hash) return;
+            if (!existing) await idbPutScreen(a.id, programFor(a.prompt, profile, extra, imported, optsFor()), hash);
+            const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 12000);
+            try {
+              const res = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ prompt: a.prompt, profile, context: { txns: imported.txns, events: imported.events, emails: imported.emails, stock: [...DEMO_STOCK, ...userStock], neuronsLeft } }) });
+              if (res.ok && res.body) { const txt = await res.text(); if (txt.trim()) await idbPutScreen(a.id, txt, hash); }
+            } catch { /* shell cache already stored */ } finally { clearTimeout(t); }
+          } catch { /* background warm only */ }
+        }));
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated, profile !== null]);
+
+  useEffect(() => { store.set("errand-thread", thread.slice(-30)); }, [thread]);
 
   useEffect(() => {
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -236,12 +289,17 @@ export default function Page() {
   // Shrink generated PNGs to JPEG before storing — 4 full PNG data URLs blow the localStorage
   // quota and the Ads Inbox/ads silently failed to persist across reloads.
   const shrinkImage = async (dataUrl: string, maxDim = 900): Promise<string> => { try { const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = dataUrl; }); const scale = Math.min(1, maxDim / Math.max(img.width, img.height)); const cv = document.createElement("canvas"); cv.width = Math.round(img.width * scale); cv.height = Math.round(img.height * scale); cv.getContext("2d")?.drawImage(img, 0, 0, cv.width, cv.height); return cv.toDataURL("image/jpeg", 0.82); } catch { return dataUrl; } };
-  const footerFieldsFor = (p: BusinessProfile) => [
-    ...(p.ownerContact?.trim() ? [{ icon: "phone", text: p.ownerContact.trim() }] : []),
-    ...(p.extra?.["Email"]?.trim() ? [{ icon: "email", text: p.extra["Email"].trim() }] : []),
-    ...(p.address?.trim() ? [{ icon: "area", text: p.address.trim() }] : []),
-    ...(p.extra?.["Website"]?.trim() ? [{ icon: "website", text: p.extra["Website"].trim() }] : []),
-  ];
+  const footerFieldsFor = (p: BusinessProfile) => {
+    const shortAddr = p.address?.trim() ? (p.address.trim().length > 34 ? p.address.trim().slice(0, 33) + "…" : p.address.trim()) : "";
+    const web = p.extra?.["Website"]?.trim();
+    const ig = p.extra?.["Instagram"]?.trim();
+    return [
+      ...(p.ownerContact?.trim() ? [{ icon: "phone", text: p.ownerContact.trim() }] : []),
+      ...(p.extra?.["Email"]?.trim() ? [{ icon: "email", text: p.extra["Email"].trim() }] : []),
+      ...(shortAddr ? [{ icon: "area", text: shortAddr }] : []),
+      ...(web ? [{ icon: "website", text: web }] : ig ? [{ icon: "website", text: ig }] : []),
+    ];
+  };
   const persistProduct = async (pr: Product) => {
     const { idbPutProduct } = await import("@/lib/idb");
     await idbPutProduct({ id: pr.id, name: pr.name, price: pr.price, photo: pr.photo, cutout: pr.cutout, createdAt: Date.now() });
@@ -309,7 +367,7 @@ export default function Page() {
     } catch (e) { fail("connect-google", e instanceof Error ? e.message : "Google fetch failed."); }
   }
 
-  const goAgent = (a: (typeof AGENTS)[number]) => { setActive(a.id); void run(a.prompt); };
+  const goAgent = (a: (typeof AGENTS)[number]) => { setActive(a.id); setThreadMode(false); void run(a.prompt, profile || undefined, undefined, undefined, undefined, { screenId: a.id }); };
 
   // ---- errand-action handler: every branch resolves loading -> success-on-screen or error+retry ----
   useEffect(() => {
@@ -392,7 +450,7 @@ export default function Page() {
         } else if (id === "draft-order") {
           setStatus({ tone: "loading", msg: "Drafting purchase order PDF with your logo…" });
           const r = await downloadPurchaseOrder(profile, d.label || "Bread flour");
-          succeed(id, `Purchase order for ${r.item} × ${r.qty} downloaded — . Attach the PDF in your mail app to send it.`);
+          succeed(id, `Purchase order for ${r.item} × ${r.qty} downloaded. Attach the PDF in your mail app to send it.`);
         } else if (id === "generate-ads" || id === "run-weekly-now") {
           setAdError(null);
           const picked = selectedIds.length ? products.filter((x) => selectedIds.includes(x.id)) : products.filter((x) => x.use).slice(0, 4);
@@ -445,7 +503,7 @@ export default function Page() {
           } else succeed(id, `Filed: ${d.fileName} (preview saved).`);
         } else if (id.startsWith("goto-")) {
           const target = AGENTS.find((a) => a.id === id.replace("goto-", ""));
-          if (target) { setActive(target.id); resultEvent(id, true); void run(target.prompt); }
+          if (target) { setActive(target.id); setThreadMode(false); resultEvent(id, true); void run(target.prompt, profile || undefined, undefined, undefined, undefined, { screenId: target.id }); }
         } else { resultEvent(id, true); }
       } catch (err) {
         window.dispatchEvent(new CustomEvent("errand-logos", { detail: { busy: false } }));
@@ -603,13 +661,16 @@ export default function Page() {
         </aside>
 
         <main className="errand-main" style={{ flex: 1, minWidth: 0, padding: "26px 28px 40px" }}>
-          <form onSubmit={(e) => { e.preventDefault(); void run(input); }} className="dl-in" style={{ display: "flex", alignItems: "center", gap: 6, background: "#fff", border: "1px solid #e5e5e5", borderRadius: 999, padding: 6, boxShadow: "0 14px 36px rgba(0,0,0,.07)" }}>
+          <form onSubmit={(e) => { e.preventDefault(); if (input.trim()) void run(input, undefined, undefined, undefined, undefined, { inThread: true }); }} className="dl-in" style={{ display: "flex", alignItems: "center", gap: 6, background: "#fff", border: "1px solid #e5e5e5", borderRadius: 999, padding: 6, boxShadow: "0 14px 36px rgba(0,0,0,.07)" }}>
             <span style={{ paddingLeft: 12, color: "#737373", display: "grid", placeItems: "center" }}><Sparkles size={17} /></span>
             <input ref={undefined} value={input} onChange={(e) => setInput(e.target.value)} placeholder={`Ask anything — try “make an ad for Saturday” or “show the budget”…`} style={{ flex: 1, border: 0, outline: "none", background: "transparent", padding: "9px 6px", fontSize: 15, minWidth: 0 }} />
             <button type="submit" disabled={streaming} aria-label="Ask" style={{ display: "flex", alignItems: "center", gap: 7, border: 0, borderRadius: 999, padding: "11px 20px", fontWeight: 800, fontSize: 14.5, cursor: streaming ? "default" : "pointer", background: streaming ? "#d4d4d4" : "#171717", color: "#fff", flex: "0 0 auto" }}>
               {streaming ? "Working…" : <>Ask <ArrowRight size={16} /></>}
             </button>
           </form>
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
+            <button aria-label="Refresh screen" onClick={() => { const a = AGENTS.find((x) => x.id === active); if (a) void run(a.prompt, profile || undefined, undefined, undefined, undefined, { screenId: a.id, force: true }); }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "6px 14px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>↻ Refresh</button>
+          </div>
 
 
           {status && (
@@ -625,6 +686,49 @@ export default function Page() {
             <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "14px 18px", marginBottom: 14, display: "flex", gap: 14, alignItems: "center" }}>
               <img src={profile.logo} alt="Saved business logo with transparent background" style={{ width: 84, height: 84, objectFit: "contain", border: "1px solid #e5e5e5", borderRadius: 12, background: "repeating-conic-gradient(#d9d9d9 0% 25%, #fff 0% 50%) 0 0/16px 16px" }} />
               <div><b style={{ fontSize: 14 }}>Your saved logo</b><div style={{ fontSize: 12.5, color: "#737373", marginTop: 3 }}>Shown on a checkerboard — transparency shows through. This exact transparent PNG is used on every ad.</div></div>
+            </div>
+          )}
+
+          {active === "profile" && profile && (() => { const pf = profileForm || { name: profile.name, phone: profile.ownerContact || "", email: profile.extra?.["Email"] || "", address: profile.address || "", website: profile.extra?.["Website"] || "", instagram: profile.extra?.["Instagram"] || "", marketDay: profile.extra?.["MarketDay"] || "Saturday", marketTime: profile.extra?.["MarketTime"] || "08:00" }; const inp: React.CSSProperties = { width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600 }; return (
+            <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "16px 18px", marginBottom: 14 }}>
+              <b style={{ fontSize: 15 }}>Business details</b>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 10, marginTop: 12 }}>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Business name<input aria-label="Profile business name" value={pf.name} onChange={(e) => setProfileForm({ ...pf, name: e.target.value })} style={inp} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Phone<input aria-label="Profile phone" value={pf.phone} onChange={(e) => setProfileForm({ ...pf, phone: e.target.value })} style={inp} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Email<input aria-label="Profile email" value={pf.email} onChange={(e) => setProfileForm({ ...pf, email: e.target.value })} style={inp} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Address / area<input aria-label="Profile address" value={pf.address} onChange={(e) => setProfileForm({ ...pf, address: e.target.value })} style={inp} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Website<input aria-label="Profile website" value={pf.website} onChange={(e) => setProfileForm({ ...pf, website: e.target.value })} style={inp} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Instagram<input aria-label="Profile instagram" placeholder="@yourbusiness" value={pf.instagram} onChange={(e) => setProfileForm({ ...pf, instagram: e.target.value })} style={inp} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Market day<input aria-label="Profile market day" value={pf.marketDay} onChange={(e) => setProfileForm({ ...pf, marketDay: e.target.value })} style={inp} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Market time<input aria-label="Profile market time" value={pf.marketTime} onChange={(e) => setProfileForm({ ...pf, marketTime: e.target.value })} style={inp} /></label>
+              </div>
+              <button aria-label="Save profile details" onClick={() => { const updated: BusinessProfile = { ...profile, name: pf.name, ownerContact: pf.phone, address: pf.address, extra: { ...profile.extra, Email: pf.email, Website: pf.website, Instagram: pf.instagram, MarketDay: pf.marketDay, MarketTime: pf.marketTime } }; saveProfile(updated); setProfileForm(null); setStatus({ tone: "success", msg: `Profile saved for ${updated.name}. Ads, footers and forms now read these details.` }); notify(`Profile saved: ${updated.name}`); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "10px 20px", fontSize: 13.5, fontWeight: 800, cursor: "pointer", marginTop: 12 }}>Save profile</button>
+            </div> ); })()}
+
+          {active === "stock" && profile && (
+            <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "16px 18px", marginBottom: 14 }}>
+              <b style={{ fontSize: 15 }}>Add stock item</b>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "end" }}>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Name<input aria-label="Stock item name" value={stockForm.name} onChange={(e) => setStockForm({ ...stockForm, name: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, minWidth: 160 }} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Unit<input aria-label="Stock item unit" placeholder="e.g. 500g blocks" value={stockForm.unit} onChange={(e) => setStockForm({ ...stockForm, unit: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, width: 130 }} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Par level<input aria-label="Stock par level" type="number" value={stockForm.par} onChange={(e) => setStockForm({ ...stockForm, par: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, width: 90 }} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>On hand<input aria-label="Stock on hand" type="number" value={stockForm.qty} onChange={(e) => setStockForm({ ...stockForm, qty: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, width: 90 }} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Cost (R)<input aria-label="Stock cost" type="number" value={stockForm.cost} onChange={(e) => setStockForm({ ...stockForm, cost: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, width: 100 }} /></label>
+                <button aria-label="Add stock item" onClick={() => { if (!stockForm.name.trim()) { setStatus({ tone: "error", msg: "Give the stock item a name first." }); return; } const item = { name: stockForm.unit.trim() && !stockForm.name.includes(stockForm.unit.trim()) ? `${stockForm.name.trim()} (${stockForm.unit.trim()})` : stockForm.name.trim(), qty: Math.max(0, Number(stockForm.qty) || 0), par: Math.max(0, Number(stockForm.par) || 0), unit: Math.max(0, Number(stockForm.cost) || 0) }; const next = [...userStock, item]; setUserStock(next); store.set("errand-stock-user", next); setStockForm({ name: "", unit: "", par: "5", qty: "0", cost: "" }); setStatus({ tone: "success", msg: `${item.name} added — Restock to par updated above.` }); runLocal("Low stock levels and reorder", profile, extra, imported, optsFor({ stockItems: next })); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "10px 18px", fontSize: 13.5, fontWeight: 800, cursor: "pointer" }}>Add item</button>
+              </div>
+            </div>
+          )}
+
+          {active === "calendar" && profile && (
+            <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "16px 18px", marginBottom: 14 }}>
+              <b style={{ fontSize: 15 }}>Add event</b>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "end" }}>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Title<input aria-label="Event title" value={eventForm.title} onChange={(e) => setEventForm({ ...eventForm, title: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, minWidth: 170 }} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Date<input aria-label="Event date" type="date" value={eventForm.date} onChange={(e) => setEventForm({ ...eventForm, date: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600 }} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Time<input aria-label="Event time" type="time" value={eventForm.time} onChange={(e) => setEventForm({ ...eventForm, time: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600 }} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Notes<input aria-label="Event notes" value={eventForm.notes} onChange={(e) => setEventForm({ ...eventForm, notes: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, minWidth: 140 }} /></label>
+                <button aria-label="Add event" onClick={() => { if (!eventForm.title.trim() || !eventForm.date) { setStatus({ tone: "error", msg: "Give the event a title and a date." }); return; } const d = new Date(`${eventForm.date}T${eventForm.time || "09:00"}`); const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]; const MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]; const when = `${WD[d.getDay()]} ${d.getDate()} ${MO[d.getMonth()]} · ${eventForm.time || "09:00"}`; const ev = { title: eventForm.title.trim(), when, notes: eventForm.notes.trim() || undefined }; const next = [...userEvents, ev]; setUserEvents(next); store.set("errand-events-user", next); setEventForm({ title: "", date: "", time: "09:00", notes: "" }); setStatus({ tone: "success", msg: `Event added: ${ev.title} — ${when}. Saved on this device.` }); runLocal("Show my calendar week and market day", profile, extra, imported, optsFor({ userEvents: next })); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "10px 18px", fontSize: 13.5, fontWeight: 800, cursor: "pointer" }}>Add event</button>
+              </div>
             </div>
           )}
 
@@ -797,9 +901,26 @@ export default function Page() {
           )}
 
           <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 26, padding: "28px 28px 32px", boxShadow: "0 20px 50px rgba(0,0,0,.06)", minHeight: 420 }}>
-            <Renderer response={program || null} library={library} isStreaming={streaming}
-              onAction={(e) => { const p = (e as unknown as { params?: { text?: string } }).params; if (p?.text) notify(p.text); }} />
-            {streaming && <div style={{ marginTop: 14, fontSize: 12.5, color: "#737373", fontWeight: 700 }}>● agent working — screen building…</div>}
+            {threadMode ? (
+              <div aria-label="Chat thread" style={{ display: "grid", gap: 14 }}>
+                {thread.length === 0 && <div style={{ color: "#737373", fontSize: 13.5 }}>Ask anything above — answers and cards appear here in the thread, and your place on the dashboard is kept.</div>}
+                {thread.map((m, i) => m.role === "user" ? (
+                  <div key={i} style={{ justifySelf: "end", background: "#171717", color: "#fff", borderRadius: "18px 18px 4px 18px", padding: "10px 15px", fontSize: 14, fontWeight: 650, maxWidth: "85%" }}>{m.text}</div>
+                ) : (
+                  <div key={i} style={{ justifySelf: "stretch" }}>
+                    <Renderer response={m.program || null} library={library} isStreaming={streaming && i === thread.length - 1}
+                      onAction={(e) => { const p2 = (e as unknown as { params?: { text?: string } }).params; if (p2?.text) notify(p2.text); }} />
+                  </div>
+                ))}
+                {streaming && <div style={{ fontSize: 12.5, color: "#737373", fontWeight: 700 }}>● agent working — screen building…</div>}
+              </div>
+            ) : (
+              <>
+                <Renderer response={program || null} library={library} isStreaming={streaming}
+                  onAction={(e) => { const p = (e as unknown as { params?: { text?: string } }).params; if (p?.text) notify(p.text); }} />
+                {streaming && <div style={{ marginTop: 14, fontSize: 12.5, color: "#737373", fontWeight: 700 }}>● agent working — screen building…</div>}
+              </>
+            )}
           </div>
 
           {generatedAds.length > 0 && (
