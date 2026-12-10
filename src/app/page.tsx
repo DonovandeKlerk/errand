@@ -656,7 +656,7 @@ export default function Page() {
                 style={{ display: "inline-flex", alignItems: "center", gap: 8, border: 0, borderRadius: 999, padding: "13px 24px", fontWeight: 800, fontSize: 15, cursor: draft.name.trim() ? "pointer" : "default", background: draft.name.trim() ? "#171717" : "#d4d4d4", color: "#fff" }}>
                 Create profile <ArrowRight size={16} />
               </button>
-              <button onClick={() => { saveProfile(DEMO_PROFILE); setProducts((xs) => xs.length ? xs : DEMO_PRODUCTS); }} style={{ border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "13px 24px", fontWeight: 750, fontSize: 15, cursor: "pointer", color: "#171717" }}>
+              <button onClick={() => { saveProfile(DEMO_PROFILE); setProducts((xs) => xs.length ? xs : DEMO_PRODUCTS); setSelectedIds(DEMO_PRODUCTS.map((p) => p.id)); store.set("errand-selected-products", DEMO_PRODUCTS.map((p) => p.id)); }} style={{ border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "13px 24px", fontWeight: 750, fontSize: 15, cursor: "pointer", color: "#171717" }}>
                 Use demo business — Golden Crust Bakes
               </button>
             </div>
