@@ -101,7 +101,7 @@ export async function compositeAd(baseDataUrl: string, opts: { headline: string;
   const { HEADLINE_FONT_B64 } = await import("./font-data");
   // Convert text to SVG paths with opentype.js. librsvg on Vercel ignores @font-face
   // data-URI fonts (renders tofu boxes), so <text> is not portable — paths always render.
-  const opentype = ((await import("opentype.js")) as { default: { parse: (buf: ArrayBuffer) => never } }).default;
+  const opentype = ((await import("opentype.js")) as unknown as { default: { parse: (buf: ArrayBuffer) => never } }).default;
   const fontBuf = Buffer.from(HEADLINE_FONT_B64, "base64");
   const font = opentype.parse(fontBuf.buffer.slice(fontBuf.byteOffset, fontBuf.byteOffset + fontBuf.byteLength) as ArrayBuffer) as unknown as { getPath: (t: string, x: number, y: number, s: number) => { toPathData: (n: number) => string }; getAdvanceWidth: (t: string, s: number) => number };
   const textPath = (t: string, x: number, baseline: number, size: number, fill: string) => `<path d="${font.getPath(t, x, baseline, size).toPathData(1)}" fill="${fill}"/>`;
