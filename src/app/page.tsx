@@ -364,7 +364,7 @@ export default function Page() {
           // book it: add matching ledger line for corner store
           let exNext = extra;
           if (key === "Corner Store cash slip") {
-            const line: LedgerLine = { date: "4 Nov", desc: "Corner Store cash slip", category: "Stock", amount: 86, dir: "out", conf: 100 };
+            const line: LedgerLine = { date: "4 Nov", desc: "Corner Store cash slip", category: "Sales", amount: 86, dir: "in", conf: 100 };
             if (![...extra, ...SEED_LEDGER].some((l) => lineKey(l) === lineKey(line))) { exNext = [line, ...extra]; setExtra(exNext); store.set(store.keys.ledgerExtra, exNext); }
           }
           succeed(id, `Booked: ${d.label} — decision saved, other review cards untouched.`);
@@ -392,7 +392,7 @@ export default function Page() {
         } else if (id === "draft-order") {
           setStatus({ tone: "loading", msg: "Drafting purchase order PDF with your logo…" });
           const r = await downloadPurchaseOrder(profile, d.label || "Bread flour");
-          succeed(id, `Purchase order for ${r.item} × ${r.qty} downloaded — show it over more logos above. Option to email: use your mail app with the PDF attached.`);
+          succeed(id, `Purchase order for ${r.item} × ${r.qty} downloaded — . Attach the PDF in your mail app to send it.`);
         } else if (id === "generate-ads" || id === "run-weekly-now") {
           setAdError(null);
           const picked = selectedIds.length ? products.filter((x) => selectedIds.includes(x.id)) : products.filter((x) => x.use).slice(0, 4);

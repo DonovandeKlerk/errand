@@ -20,10 +20,10 @@ export interface LedgerLine { date: string; desc: string; category: string; amou
 export const SEED_LEDGER: LedgerLine[] = [
   { date: "2 Nov", desc: "Saturday market sales", category: "Sales", amount: 640, dir: "in", conf: 98 },
   { date: "3 Nov", desc: "Flour & eggs — MetroWholesale", category: "Stock", amount: 212, dir: "out", conf: 94 },
-  { date: "4 Nov", desc: "Corner Store cash slip", category: "Stock", amount: 86, dir: "out", conf: 61 },
+  { date: "4 Nov", desc: "Corner Store cash slip", category: "Sales", amount: 86, dir: "in", conf: 61 },
   { date: "5 Nov", desc: "Petrol — market run", category: "Transport", amount: 150, dir: "out", conf: 92 },
   { date: "8 Nov", desc: "Saturday market sales", category: "Sales", amount: 725, dir: "in", conf: 98 },
-  { date: "9 Nov", desc: "Stall fees — Kalk Bay market", category: "Rent", amount: 300, dir: "out", conf: 96 },
+  { date: "9 Nov", desc: "Stall fees — Kalk Bay market", category: "Market fees", amount: 300, dir: "out", conf: 96 },
   { date: "12 Nov", desc: "Wages — Saturday helper", category: "Wages", amount: 400, dir: "out", conf: 97 },
   { date: "15 Nov", desc: "Online order — birthday cake", category: "Sales", amount: 480, dir: "in", conf: 95 },
   { date: "17 Nov", desc: "Electricity top-up", category: "Utilities", amount: 120, dir: "out", conf: 89 },
@@ -53,9 +53,9 @@ const MONTHS = ["January","February","March","April","May","June","July","August
 export function monthLabel(offset = 0): string { const d = new Date(); d.setMonth(d.getMonth() + offset); return MONTHS[d.getMonth()] || ""; }
 export function todayLabel(): string { const d = new Date(); return `${d.getDate()} ${MONTHS[d.getMonth()] || ""} ${d.getFullYear()}`; }
 
-export interface ProgramOpts { reviews?: string[]; permits?: Record<string, string>; regSteps?: { title: string; detail: string }[]; adBatch?: number; productName?: string; neuronsLeft?: number | null }
+export interface ProgramOpts { reviews?: string[]; permits?: Record<string, string>; regSteps?: { title: string; detail: string }[]; adBatch?: number; productName?: string; neuronsLeft?: number | null; stockItems?: { name: string; qty: number; par: number; unit: number }[]; userEvents?: { title: string; when: string; notes?: string }[] }
 export function programFor(prompt: string, profile: BusinessProfile, extra: LedgerLine[] = [], data?: ImportedData, opts: ProgramOpts = {}): string {
-  const { reviews = [], permits = {}, regSteps, adBatch = 0, productName, neuronsLeft } = opts;
+  const { reviews = [], permits = {}, regSteps, adBatch = 0, productName, neuronsLeft, stockItems, userEvents } = opts;
   const agent = classify(prompt);
   switch (agent) {
     case "profile": return profileProgram(profile);
@@ -64,8 +64,8 @@ export function programFor(prompt: string, profile: BusinessProfile, extra: Ledg
     case "ads": return adsProgram(profile, adBatch, productName, neuronsLeft);
     case "compliance": return complianceProgram(profile, permits);
     case "registration": return registrationProgram(profile, regSteps);
-    case "stock": return stockProgram(profile, extra);
-    case "calendar": return calendarProgram(profile, data);
+    case "stock": return stockProgram(profile, extra, stockItems || []);
+    case "calendar": return calendarProgram(profile, data, userEvents || []);
     default: return overviewProgram(profile, extra, data);
   }
 }
@@ -110,14 +110,15 @@ function booksProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedDa
   const lines = [...extra, ...SEED_LEDGER];
   const t = totals(lines);
   const rows = lines.slice(0, 7).map((l, i) => `l${i} = LedgerRow(${q(l.date)}, ${q(l.desc)}, ${q(l.category)}, ${q(money(l.amount, p.currency))}, ${q(l.dir)}, ${l.conf})`);
-  const importedNote = data && data.txns.length ? `${data.txns.length} lines from your imported statement are filed below.` : "Seeded ${monthLabel()} lines — import a statement or snap a slip to add yours.";
+  const importedNote = data && data.txns.length ? `${data.txns.length} lines from your imported statement are filed below.` : `Seeded ${monthLabel()} lines — import a statement or snap a slip to add yours.`;
   return [
     `root = Stack("Books — this month", "${importedNote} Low-confidence lines get one-tap review.", [hero, review, upload, rows, actions, verdict])`,
-    `hero = Grid([s1, s2])`,
+    `hero = Grid([s1, s2, s3])`,
     `s1 = Stat("Money in", "${money(t.inc, p.currency)}", "from ${lines.filter((l) => l.dir === "in").length} lines")`,
-    `s2 = Stat("Money out", "${money(t.out, p.currency)}", "net ${t.net >= 0 ? "+" : "-"}${money(t.net, p.currency)}")`,
+    `s2 = Stat("Money out", "${money(t.out, p.currency)}", "all spending this month")`,
+    `s3 = Stat("Net", "${t.net >= 0 ? "+" : "-"}${money(t.net, p.currency)}", "money in minus money out")`,
     `${accepted.length >= 2 ? `review = Note("All review lines accepted — saved.")` : `review = Section("Needs your eyes", [${accepted.includes("Corner Store cash slip") ? "" : "r1, "}${accepted.includes("Neighbour payment") ? "" : "r2"}])`}`,
-    `r1 = ReviewCard("Corner Store cash slip — ${money(86, p.currency)}", "Photo of a till slip. Category read at 61% — eggs or cleaning supplies?", "Stock", "Accept")`,
+    `r1 = ReviewCard("Corner Store cash slip — ${money(86, p.currency)}", "Photo of a till slip. Category read at 61% — a cash sale, likely.", "Sales", "Accept")`,
     `r2 = ReviewCard("Neighbour payment — ${money(150, p.currency)}", "Bank line with no reference. Wages, or a loan repaid?", "Wages", "Accept")`,
     `upload = Section("Add proof", [up])`,
     `up = DocumentUpload("Drop a cash slip photo or bank statement", "PDF, CSV or photo — we read every line")`,
@@ -140,7 +141,7 @@ function financialsProgram(p: BusinessProfile, extra: LedgerLine[], data?: Impor
     `stmt = Section("Income statement — ${monthLabel()}", [i1, i2, i3, i4, i5])`,
     `i1 = StatementLine("Sales revenue", "${money(t.inc, p.currency)}", false)`,
     `i2 = StatementLine("Cost of sales (stock)", "-${money(by("Stock"), p.currency)}", false)`,
-    `i3 = StatementLine("Rent, transport, wages & utilities", "-${money(by("Rent") + by("Transport") + by("Wages") + by("Utilities"), p.currency)}", false)`,
+    `i3 = StatementLine("Market fees, transport, wages & utilities", "-${money(by("Market fees") + by("Rent") + by("Transport") + by("Wages") + by("Utilities"), p.currency)}", false)`,
     `i4 = StatementLine("Bank fees & other", "-${money(by("Bank fees") + by("Other"), p.currency)}", false)`,
     `i5 = StatementLine("Net profit", "${money(t.net, p.currency)}", true)`,
     `trend = Grid([t1, t2, t3, t4, t5])`,
@@ -208,7 +209,7 @@ function registrationProgram(p: BusinessProfile, customSteps?: { title: string; 
     `s3 = StepItem(3, "Directors & ID", ${q(`${p.ownerName} · ID on file · certified copy attached.` )}, "todo")`,
     `s4 = StepItem(4, "Tax & VAT numbers", ${q(`${p.taxNo || "To be issued"} · ${p.vatNo || "VAT: below threshold, optional"} · ${p.bank}.` )}, "todo")`,
     `s5 = StepItem(5, "Submit & pay on the official site", "Every answer is copied into a checklist. Payment happens there, signature is yours.", "todo")`,
-    `verdict = Note("Verdict: co-pilot mode — Errand prepares everything, you press the final buttons on the official registry.")`,
+    `verdict = Note("Verdict: co-pilot mode — Errand prepares everything, you press the final buttons on the official registry. Keep tax invoices for every purchase.")`,
   ].join("\n");
 }
 
@@ -220,39 +221,41 @@ export const DEMO_STOCK = [
   { name: "Cake boxes (flat)", qty: 40, par: 100, unit: 1 },
 ];
 
-function stockProgram(p: BusinessProfile, extra: LedgerLine[] = []): string {
+function stockProgram(p: BusinessProfile, extra: LedgerLine[] = [], userItems: { name: string; qty: number; par: number; unit: number }[] = []): string {
   const sales = extra.filter((l) => l.dir === "in").length;
   const purchases = extra.filter((l) => l.dir === "out" && l.category === "Stock");
   const dynamic = purchases.slice(0, 3).map((l, i) => ({ name: l.desc, qty: 1, par: 5, unit: l.amount, dyn: i }));
-  const items = [...DEMO_STOCK.map((s, i) => ({ ...s, dyn: -1, idx: i })), ...dynamic.map((d) => ({ ...d, idx: DEMO_STOCK.length + d.dyn }))];
+  const items = [...DEMO_STOCK.map((s, i) => ({ ...s, dyn: -1, idx: i })), ...userItems.map((s, i) => ({ ...s, dyn: -1, idx: DEMO_STOCK.length + i })), ...dynamic.map((d) => ({ ...d, idx: DEMO_STOCK.length + userItems.length + d.dyn }))];
   const alerts = items.map((s, n) => {
     const qty = s.dyn === -1 && s.name.startsWith("Bread flour") ? Math.max(0, s.qty - sales) : s.qty;
     return `a${n} = StockAlert(${q(s.name)}, ${qty}, ${s.par}, "${money(s.unit, p.currency)}")`;
   }).join("\n");
   const refs = items.map((_, n) => `a${n}`).join(", ");
   const lowCount = items.filter((s) => s.qty <= s.par / 2).length;
+  const restockCost = items.reduce((sum, s) => sum + Math.max(0, s.par - s.qty) * s.unit, 0);
   return [
     `root = Stack("Stock", "Seeded bakery stock plus anything your Stock purchases add. Sales cut flour automatically.", [hero, alerts, verdict])`,
-    `hero = Stat("Low stock", "${lowCount} items", "Order by Thursday for Saturday market · ${todayLabel()}")`,
+    `hero = Grid([h1, h2])`,
+    `h1 = Stat("Low stock", "${lowCount} items", "Order by Thursday for Saturday market · ${todayLabel()}")`,
+    `h2 = Stat("Restock to par", "${money(restockCost, p.currency)}", "bring every item back to par level")`,
     `alerts = Section("Stock levels", [${refs}])`,
     alerts,
     `verdict = Note("Verdict: draft orders for the low items today and Saturday is covered. Imported Stock lines from your bank statement appear here too.")`,
   ].join("\n");
 }
 
-function calendarProgram(p: BusinessProfile, data?: ImportedData): string {
-  const evs = data?.events || [];
+function calendarProgram(p: BusinessProfile, data?: ImportedData, userEvents: { title: string; when: string; notes?: string }[] = []): string {
+  const evs = [...(data?.events || []), ...userEvents.map((e) => ({ title: e.notes ? `${e.title} — ${e.notes}` : e.title, when: e.when }))];
+  const MONTHS_L = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  const WD = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+  const nowD = new Date(); const monday = new Date(nowD); monday.setDate(nowD.getDate() - ((nowD.getDay() + 6) % 7));
+  const weekPlan: Record<number, { label: string; kind: string }> = { 0: { label: "Wholesale run · flour & eggs", kind: "todo" }, 1: { label: "Bake night · pre-orders boxed", kind: "todo" }, 2: { label: "MARKET DAY · Kalk Bay stall 4", kind: "market" }, 3: { label: "Restock count + cash-up the week", kind: "todo" }, 4: { label: "VAT return deadline", kind: "deadline" }, 5: { label: "New loaf test bake", kind: "todo" }, 6: { label: "Supplier orders out", kind: "todo" } };
+  const weekDays = Array.from({ length: 7 }, (_, i) => { const d = new Date(monday); d.setDate(monday.getDate() + i); const plan = weekPlan[i]; return { day: `${WD[d.getDay()]} ${d.getDate()} ${MONTHS_L[d.getMonth()]}`, label: plan.label, kind: plan.kind }; });
   return [
     `root = Stack("Calendar", "Market days, filing deadlines and meetings — from your calendar and compliance agent.", [hero, week, imp, connectRow, verdict])`,
     `hero = Stat("Next market", "Saturday · 8am", "Kalk Bay stall 4 — load by 7:15am")`,
     `week = Grid([d1, d2, d3, d4, d5, d6, d7])`,
-    `d1 = CalendarDay("Thu", "Wholesale run · flour & eggs", "todo")`,
-    `d2 = CalendarDay("Fri", "Bake night · pre-orders boxed", "todo")`,
-    `d3 = CalendarDay("Sat", "MARKET DAY · Kalk Bay stall 4", "market")`,
-    `d4 = CalendarDay("Sun", "Restock count + cash-up the week", "todo")`,
-    `d5 = CalendarDay("Mon", "VAT return deadline (if registered)", "deadline")`,
-    `d6 = CalendarDay("Tue", "New loaf test bake", "todo")`,
-    `d7 = CalendarDay("Wed", "Supplier orders out", "todo")`,
+    ...weekDays.map((d, i) => `d${i + 1} = CalendarDay(${q(d.day)}, ${q(d.label)}, ${q(d.kind)})`),
     `imp = Section(${q(evs.length ? "Your imported / Google events" : "No imported events yet")}, [${evs.map((_, i) => `ce${i}`).join(", ")}])`,
     evs.map((e, i) => `ce${i} = CalendarDay(${q(e.when)}, ${q(e.title)}, "todo")`).join("\n"),
     `connectRow = Grid([ca])`,

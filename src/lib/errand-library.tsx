@@ -16,10 +16,10 @@ const Stat = defineComponent({
   name: "Stat", description: "One headline number: label, preformatted value, supporting line.",
   props: z.object({ label: z.string(), value: z.string(), sub: z.string() }),
   component: ({ props }) => (
-    <div style={{ background: "#171717", color: "#fafafa", borderRadius: 18, padding: "18px 20px" }}>
-      <div style={{ fontSize: 11, letterSpacing: ".13em", textTransform: "uppercase", color: "#a3a3a3", fontWeight: 800 }}>{props.label}</div>
-      <div style={{ fontSize: 32, fontWeight: 850, margin: "5px 0 3px", letterSpacing: "-.02em" }}>{props.value}</div>
-      <div style={{ fontSize: 13, color: "#d4d4d4" }}>{props.sub}</div>
+    <div style={{ background: "#fff", color: "#171717", border: "1px solid #e5e5e5", borderTop: "4px solid #171717", borderRadius: 16, padding: "16px 18px" }}>
+      <div style={{ fontSize: 11, letterSpacing: ".13em", textTransform: "uppercase", color: "#737373", fontWeight: 800 }}>{props.label}</div>
+      <div style={{ fontSize: 30, fontWeight: 850, margin: "5px 0 3px", letterSpacing: "-.02em" }}>{props.value}</div>
+      <div style={{ fontSize: 13, color: "#525252" }}>{props.sub}</div>
     </div>
   ),
 });
@@ -52,7 +52,7 @@ const ProfileCard = defineComponent({
       <div style={{ fontSize: 22, fontWeight: 850, margin: "8px 0 2px" }}>{props.name}</div>
       <div style={{ color: "#737373", fontSize: 14, marginBottom: 12 }}>{props.industry} · {props.address}</div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10, fontSize: 13 }}>
-        {[["Registration", props.reg], ["Tax no.", props.tax], ["VAT", props.vat], ["Currency", props.currency]].map(([k, v]) => (
+        {[["Registration", props.reg], ["Tax no.", props.tax], ["VAT", props.vat]].map(([k, v]) => (
           <div key={k} style={{ background: "#f5f5f5", borderRadius: 12, padding: "9px 12px" }}><span style={{ color: "#737373", display: "block", fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".06em" }}>{k}</span><b>{v}</b></div>
         ))}
       </div>
@@ -64,7 +64,7 @@ const LOGO_STYLES = [
   { shape: "square", bg: "#171717", fg: "#ffffff", accent: "#171717", name: "Mono square" },
   { shape: "circle", bg: "#ffffff", fg: "#171717", accent: "#404040", name: "Circle badge" },
   { shape: "arch", bg: "#404040", fg: "#ffffff", accent: "#404040", name: "Charcoal arch" },
-  { shape: "pill", bg: "#f5f5f5", fg: "#171717", accent: "#737373", name: "Soft pill" },
+  { shape: "pill", bg: "#171717", fg: "#ffffff", accent: "#171717", name: "Soft pill" },
   { shape: "outline", bg: "#ffffff", fg: "#171717", accent: "#171717", name: "Outline wordmark" },
   { shape: "dark-round", bg: "#0a0a0a", fg: "#fafafa", accent: "#0a0a0a", name: "Midnight round" },
   { shape: "light-arch", bg: "#e5e5e5", fg: "#171717", accent: "#525252", name: "Light arch" },
@@ -171,7 +171,7 @@ const ReviewCard = defineComponent({
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <span style={{ fontSize: 13, color: "#737373" }}>Suggested: <b style={{ color: "#171717" }}>{cats[i]}</b></span>
           <button disabled={done} onClick={() => setI((i + 1) % cats.length)} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "7px 13px", fontWeight: 650, fontSize: 12.5, cursor: "pointer" }}>Recategorise</button>
-          <select aria-label="Recategorise" defaultValue={props.suggested} onChange={(e) => { fire({ id: "review-recat", label: props.title, fields: { category: e.target.value } }); }} style={{ border: "1px solid #e5e5e5", borderRadius: 999, padding: "7px 10px", fontSize: 12.5, fontWeight: 700, background: "#fff", color: "#171717" }}>{["Stock","Sales","Rent","Transport","Wages","Utilities","Bank fees","Other"].map((c) => <option key={c}>{c}</option>)}</select>
+          <select aria-label="Recategorise" defaultValue={props.suggested} onChange={(e) => { fire({ id: "review-recat", label: props.title, fields: { category: e.target.value } }); }} style={{ border: "1px solid #e5e5e5", borderRadius: 999, padding: "7px 10px", fontSize: 12.5, fontWeight: 700, background: "#fff", color: "#171717" }}>{["Sales","Stock","Market fees","Transport","Wages","Utilities","Bank fees","Other"].map((c) => <option key={c}>{c}</option>)}</select>
           <button onClick={() => { if (!done) { setDone(true); fire({ id: "review-accept", label: props.title }); } }} style={{ border: 0, borderRadius: 999, padding: "8px 15px", fontWeight: 750, fontSize: 12.5, cursor: "pointer", background: done ? "#15803d" : "#171717", color: "#fff" }}>{done ? "✓ Booked" : props.button}</button>
         </div>
       </div>
@@ -195,7 +195,7 @@ const TrendBar = defineComponent({
   component: ({ props }) => (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
       <span style={{ fontSize: 12, fontWeight: 750, color: "#525252" }}>{props.value}</span>
-      <div style={{ width: "62%", height: 84, display: "flex", alignItems: "flex-end" }}>
+      <div style={{ width: "62%", height: 84, display: "flex", alignItems: "flex-end", borderBottom: "2px solid #171717", borderLeft: "1px solid #e5e5e5" }}>
         <div className="dl-bar-fill" style={{ width: "100%", height: `${Math.max(5, Math.min(100, props.pct))}%`, background: "#171717", borderRadius: "8px 8px 3px 3px" }} />
       </div>
       <span style={{ fontSize: 12, color: "#737373", fontWeight: 650 }}>{props.label}</span>
@@ -207,7 +207,7 @@ const BudgetSlider = defineComponent({
   name: "BudgetSlider", description: "Editable monthly budget line with a slider; value starts from real spending.",
   props: z.object({ label: z.string(), value: z.number(), max: z.number(), actual: z.string(), currency: z.string() }),
   component: ({ props }) => {
-    const [v, setV] = useState(props.value);
+    const [v, setV] = useState(Math.round(props.value / 10) * 10);
     return (
       <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 14, padding: "12px 15px" }}>
         <div style={{ display: "flex", justifyContent: "space-between" }}><b style={{ fontSize: 14.5 }}>{props.label}</b><span style={{ fontWeight: 850 }}>{props.currency}{v.toLocaleString()}</span></div>
@@ -252,7 +252,7 @@ const ComplianceItem = defineComponent({
     return (
       <button onClick={() => { const n = (i + 1) % 3; setI(n); fire({ id: "permit-status", label: props.name, status: order[n] }); }} style={{ textAlign: "left", width: "100%", boxSizing: "border-box", background: "#fff", border: `1px solid ${i === 2 ? "#bbf7d0" : "#e5e5e5"}`, borderRadius: 16, padding: "13px 16px", cursor: "pointer" }}>
         <span style={{ display: "flex", justifyContent: "space-between", gap: 10 }}><b style={{ fontSize: 15 }}>{props.name}</b><span style={{ fontSize: 11.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: ".05em", color: i === 2 ? "#15803d" : "#737373", flex: "0 0 auto" }}>{order[i]}</span></span>
-        <span style={{ display: "block", color: "#737373", fontSize: 13, marginTop: 3 }}>{props.authority} · {props.hint} <span style={{ color: "#171717", fontWeight: 700 }}>Tap to advance →</span></span>
+        <span style={{ display: "block", color: "#737373", fontSize: 13, marginTop: 3 }}>{props.authority} · {props.hint}</span>
       </button>
     );
   },
@@ -317,7 +317,7 @@ const FieldRow = defineComponent({
   component: ({ props }) => (
     <div style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "9px 2px", borderBottom: "1px solid #e5e5e5", fontSize: 14 }}>
       <span style={{ color: "#737373", fontWeight: 650 }}>{props.label}</span>
-      {props.missing ? <span style={{ color: "#b91c1c", fontWeight: 750 }}>Needs your answer</span> : <b>{props.value}</b>}
+      {props.missing ? <span style={{ color: "#b91c1c", fontWeight: 750 }}>Not in profile yet</span> : <b>{props.value}</b>}
     </div>
   ),
 });
