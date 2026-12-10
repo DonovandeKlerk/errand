@@ -202,6 +202,8 @@ export default function Page() {
     setDone((d) => { const next = d.some((x) => x.text === text) ? d : [{ id: Date.now() + Math.random(), text, time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }, ...d]; store.set(store.keys.done, next); return next; });
   }, []);
 
+  // Every agent fetch aborts at 25s and surfaces Retry via fail() — no screen sits on "working" forever.
+  const timedFetch = async (url: string, init: RequestInit, ms = 25000) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); try { return await fetch(url, { ...init, signal: c.signal }); } catch (e) { if (e instanceof DOMException && e.name === "AbortError") throw new Error(`Timed out after ${Math.round(ms / 1000)}s — tap Retry.`); throw e; } finally { clearTimeout(t); } };
   const saveProfile = (p: BusinessProfile) => {
     setProfile(p);
     // A full-size logo data URL can blow the localStorage quota and silently drop the whole profile.
@@ -260,7 +262,7 @@ export default function Page() {
           } else if (d.brand) { p = { ...p, brand: d.brand }; saveProfile(p); succeed(id, `Brand colour ${d.brand} saved.`); }
         } else if (id === "generate-logo-ai") {
           setStatus({ tone: "loading", msg: "Generating 4 logos with Cloudflare Workers AI (flux-1-schnell)…" });
-          const r = await fetch("/api/logo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ business: profile.name, industry: profile.industry, style: "modern", color: profile.brandColors?.join(", ") || profile.brand }) });
+          const r = await timedFetch("/api/logo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ business: profile.name, industry: profile.industry, style: "modern", color: profile.brandColors?.join(", ") || profile.brand }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Logo generation failed (${r.status}).`);
           if (typeof j.neuronsLeft === "number") setNeuronsLeft(j.neuronsLeft);
@@ -316,7 +318,7 @@ export default function Page() {
           const refs = selected.map((x) => x.photo);
           const contactLine = [profile.ownerContact, profile.extra?.["Email"], profile.extra?.["Website"], profile.address].filter(Boolean).join(" · ");
           setStatus({ tone: "loading", msg: `Generating 4 ads (${adFormat}) with Cloudflare…` });
-          const r = await fetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: selected[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, offer: "", brandColors: profile.brandColors || [profile.brand], productImage: refs[0], productImages: refs.slice(1), logoImage: profile.logo, contactLine }) });
+          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: selected[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, offer: "", brandColors: profile.brandColors || [profile.brand], productImage: refs[0], productImages: refs.slice(1), logoImage: profile.logo, contactLine }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Ad generation failed (${r.status}).`);
           if (typeof j.neuronsLeft === "number") setNeuronsLeft(j.neuronsLeft);
@@ -329,7 +331,7 @@ export default function Page() {
           setStatus({ tone: "loading", msg: `Regenerating ad ${idx + 1} from your prompt…` });
           const selected = products.filter((x) => x.use);
           const contactLine = [profile.ownerContact, profile.extra?.["Email"], profile.extra?.["Website"], profile.address].filter(Boolean).join(" · ");
-          const r = await fetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: selected[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, headline: target.headline, brandColors: profile.brandColors || [profile.brand], productImage: selected[0]?.photo, logoImage: profile.logo, contactLine, promptOverride: promptText, count: 1 }) });
+          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: selected[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, headline: target.headline, brandColors: profile.brandColors || [profile.brand], productImage: selected[0]?.photo, logoImage: profile.logo, contactLine, promptOverride: promptText, count: 1 }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Regeneration failed (${r.status}).`);
           const next = generatedAds.map((a, i2) => i2 === idx ? { ...a, img: j.images[0], prompt: promptText } : a);
@@ -344,7 +346,7 @@ export default function Page() {
           if (d.dataUrl && d.dataUrl.startsWith("data:image")) {
             if (/product/i.test(d.label || "") || active === "ads") { setProductPhoto(d.dataUrl); store.set(store.keys.productPhoto, d.dataUrl.length < 1_500_000 ? d.dataUrl : ""); setProductName(d.fileName.replace(/\.[^.]+$/, "").replace(/[-_]/g, " ")); succeed(id, `Product photo saved with preview: ${d.fileName}. Tap "Generate 4 ads with AI" to use it.`); }
             else {
-              const r = await fetch("/api/parse", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ dataUrl: d.dataUrl }) });
+              const r = await timedFetch("/api/parse", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ dataUrl: d.dataUrl }) });
               const j = await r.json().catch(() => ({}));
               if (!r.ok) throw new Error(j.error || `Parsing failed (${r.status}). CSV import still works.`);
               const lines: LedgerLine[] = (j.lines || []).map((l: LedgerLine) => ({ ...l, amount: Math.abs(Number(l.amount)) }));
