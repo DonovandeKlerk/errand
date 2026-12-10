@@ -204,6 +204,9 @@ export default function Page() {
 
   // Every agent fetch aborts at 25s and surfaces Retry via fail() — no screen sits on "working" forever.
   const timedFetch = async (url: string, init: RequestInit, ms = 25000) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); try { return await fetch(url, { ...init, signal: c.signal }); } catch (e) { if (e instanceof DOMException && e.name === "AbortError") throw new Error(`Timed out after ${Math.round(ms / 1000)}s — tap Retry.`); throw e; } finally { clearTimeout(t); } };
+  // Shrink generated PNGs to JPEG before storing — 4 full PNG data URLs blow the localStorage
+  // quota and the Ads Inbox/ads silently failed to persist across reloads.
+  const shrinkImage = async (dataUrl: string, maxDim = 900): Promise<string> => { try { const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = dataUrl; }); const scale = Math.min(1, maxDim / Math.max(img.width, img.height)); const cv = document.createElement("canvas"); cv.width = Math.round(img.width * scale); cv.height = Math.round(img.height * scale); cv.getContext("2d")?.drawImage(img, 0, 0, cv.width, cv.height); return cv.toDataURL("image/jpeg", 0.82); } catch { return dataUrl; } };
   const saveProfile = (p: BusinessProfile) => {
     setProfile(p);
     // A full-size logo data URL can blow the localStorage quota and silently drop the whole profile.
@@ -322,7 +325,7 @@ export default function Page() {
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Ad generation failed (${r.status}).`);
           if (typeof j.neuronsLeft === "number") setNeuronsLeft(j.neuronsLeft);
-          const ads: AdGen[] = (j.images as string[]).map((img, i) => ({ img, headline: j.headlines?.[i] || "Market day", caption: j.captions?.[i] || "", prompt: j.prompts?.[i] || "", suggestedPrompt: j.prompts?.[i] || "" }));
+          const ads: AdGen[] = await Promise.all((j.images as string[]).map(async (img, i) => ({ img: await shrinkImage(img), headline: j.headlines?.[i] || "Market day", caption: j.captions?.[i] || "", prompt: j.prompts?.[i] || "", suggestedPrompt: j.prompts?.[i] || "" })));
           if (id === "run-weekly-now") { setInboxAds(ads); store.set("errand-ads-inbox", ads); succeed(id, `4 fresh ads landed in your Ads Inbox below — marked New. Nothing posts until you approve.`); }
           else { setGeneratedAds(ads); store.set(store.keys.ads, ads); succeed(id, `4 ads generated — see the gallery below this screen.`); }
         } else if (id === "regenerate-ad") {
@@ -334,7 +337,8 @@ export default function Page() {
           const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: selected[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, headline: target.headline, brandColors: profile.brandColors || [profile.brand], productImage: selected[0]?.photo, logoImage: profile.logo, contactLine, promptOverride: promptText, count: 1 }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Regeneration failed (${r.status}).`);
-          const next = generatedAds.map((a, i2) => i2 === idx ? { ...a, img: j.images[0], prompt: promptText } : a);
+          const shrunk = await shrinkImage(j.images[0]);
+          const next = generatedAds.map((a, i2) => i2 === idx ? { ...a, img: shrunk, prompt: promptText } : a);
           setGeneratedAds(next); store.set(store.keys.ads, next);
           succeed(id, `Ad ${idx + 1} regenerated from your prompt.`);
         } else if (id === "connect-google") {
