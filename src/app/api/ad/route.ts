@@ -1,4 +1,5 @@
-import { generateImage, compositeAdWithMeta, compositeProductWithBox, ImageConfigError, ImageLimitError, MODELS, uploadToStorage, neuronsLeftToday, type GenLog, type FooterField } from "@/lib/images";
+import { generateImage, compositeAdWithMeta, compositeProductWithBox, ImageConfigError, ImageLimitError, QUOTA_MESSAGE, MODELS, uploadToStorage, neuronsLeftToday, type GenLog, type FooterField } from "@/lib/images";
+import sharp from "sharp";
 import { formatPrice, headlineAngles } from "@/lib/adDesign";
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -42,6 +43,22 @@ export async function POST(req: Request) {
       const images = [scored.dataUrl];
       return Response.json({ images, cleanImages: [body.baseImage], headlines: heads.slice(0, 1), captions: [CAPTION_TEMPLATES[variantSeed % 4](heads[0], business || "", offer)], prompts: [promptOverride || "recomposite only — no model call"], genLog: [{ model: "none", mode: "recomposite", fields: [], status: 200, ms: 0 }], designScores: [scored.meta.score], productNames: [p0?.name || ""], modes: [mode], neuronsLeft: neuronsLeftToday(), provider: process.env.IMAGE_PROVIDER || "cloudflare" });
     }
+    // Neuron budget: ONE scene generation per request (flux-1-schnell, 4 steps,
+    // resized to 768px in generateImage); the 4 ads are crop/compose variations of it.
+    let scenePromise: Promise<string> | null = null;
+    const scenePrompt = promptOverride || `Empty rustic market stall scene for an advertisement background (${size.label}): wooden table in the lower foreground with clear empty space in the centre, empty space in the top third, completely blank unmarked crates and blank hanging signs with no writing on them, no people, market stalls softly blurred behind, ${variants[0]}. Absolutely no product, no food, no printed, stencilled or painted lettering on any surface, and no text, letters, signs with writing, labels or watermark anywhere.`;
+    const getScene = () => (scenePromise ??= generateImage(scenePrompt, { model: MODELS.logo, mode: "scene", width: size.w, height: size.h, onLog: (l) => genLog.push(l) }));
+    const cropVariant = async (dataUrl: string, i: number): Promise<string> => {
+      if (i === 0) return dataUrl;
+      try {
+        const buf = Buffer.from(dataUrl.split(",")[1] || "", "base64");
+        const meta = await sharp(buf).metadata(); const W = meta.width || 768, H = meta.height || 768;
+        const cw = Math.round(W * 0.86), ch = Math.round(H * 0.86);
+        const left = Math.round(((W - cw) / 2) * ((i % 3) / 2)), top = Math.round(((H - ch) / 2) * (Math.floor(i / 3) % 2));
+        const out = await sharp(buf).extract({ left, top, width: cw, height: ch }).resize(size.w, size.h, { fit: "cover" }).png().toBuffer();
+        return `data:image/png;base64,${out.toString("base64")}`;
+      } catch { return dataUrl; }
+    };
     const jobs = heads.map(async (h, i) => {
       const prod = products.length ? products[i % products.length] : undefined;
       const prodImg = prod?.cutout || prod?.photo;
@@ -53,8 +70,8 @@ export async function POST(req: Request) {
         clean = raw;
       } else if (mode === "real" && prodImg) {
         // Mode A: background scene ONLY (no product, no text), then composite the real cutout on top.
-        prompt = promptOverride || `Empty rustic market stall scene for an advertisement background (${size.label}): wooden table in the lower foreground with clear empty space in the centre, empty space in the top third, completely blank unmarked crates and blank hanging signs with no writing on them, no people, market stalls softly blurred behind, ${variants[i % variants.length]}. Absolutely no product, no food, no printed, stencilled or painted lettering on any surface, and no text, letters, signs with writing, labels or watermark anywhere.`;
-        const bg = await generateImage(prompt, { model: MODELS.logo, mode: "scene", width: size.w, height: size.h, onLog: (l) => genLog.push(l) });
+        prompt = scenePrompt;
+        const bg = await cropVariant(await getScene(), i);
         const comp = await compositeProductWithBox(bg, prodImg, { width: size.w, height: size.h, footerH });
         clean = comp.dataUrl; avoidBox = comp.bbox;
       } else {
@@ -84,7 +101,7 @@ export async function POST(req: Request) {
     return Response.json({ images, cleanImages, headlines: heads, captions, prompts, genLog, productNames: results.map((r) => r.productName), priceBadges: results.map((r) => r.priceBadge), designScores: results.map((r) => r.design.score), designMeta: results.map((r) => r.design), modes: heads.map(() => mode), neuronsLeft: neuronsLeftToday(), provider: process.env.IMAGE_PROVIDER || "cloudflare" });
   } catch (e) {
     if (e instanceof ImageConfigError) return Response.json({ error: e.message, fallback: "svg-ads", genLog }, { status: 503 });
-    if (e instanceof ImageLimitError) return Response.json({ error: e.message, fallback: "svg-ads", genLog }, { status: 429 });
+    if (e instanceof ImageLimitError) return Response.json({ error: QUOTA_MESSAGE, code: "QUOTA_EXCEEDED", fallback: "saved-designs", genLog, neuronsLeft: 0 }, { status: 429 });
     return Response.json({ error: e instanceof Error ? e.message : "Ad generation failed. Retry.", genLog }, { status: 502 });
   }
 }

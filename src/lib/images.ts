@@ -18,12 +18,20 @@ export type FooterField = { icon?: "phone" | "email" | "area" | "website" | stri
 const NEURON_ESTIMATE: Record<string, number> = { [MODELS.logo]: 173, [MODELS.ad]: 500 };
 
 const dayKey = () => new Date().toISOString().slice(0, 10);
-const usage = new Map<string, number>();
-export function neuronsUsedToday(): number { return usage.get(dayKey()) || 0; }
+/* Usage + prompt-hash image cache live on globalThis so they survive module reloads
+   within a warm instance. Counter is best-effort (resets on cold start); when the
+   provider reports the daily allocation is used up we pin used=10000 for the day. */
+type UsageRec = { day: string; used: number; exhausted: boolean };
+const gUsage = globalThis as unknown as { __errandUsage?: UsageRec; __imgCache?: Map<string, string> };
+if (!gUsage.__errandUsage) gUsage.__errandUsage = { day: dayKey(), used: 0, exhausted: false };
+if (!gUsage.__imgCache) gUsage.__imgCache = new Map();
+const usage = () => { const u = gUsage.__errandUsage!; if (u.day !== dayKey()) { u.day = dayKey(); u.used = 0; u.exhausted = false; } return u; };
+export function neuronsUsedToday(): number { const u = usage(); return u.exhausted ? 10000 : Math.floor(u.used); }
 export function neuronsLeftToday(): number { return Math.max(0, Math.floor(10000 - neuronsUsedToday())); }
+export function markNeuronsExhausted() { const u = usage(); u.exhausted = true; u.used = 10000; }
 function spend(model: string, neurons?: number) {
   const n = neurons && neurons > 0 ? neurons : (NEURON_ESTIMATE[model] || 50);
-  usage.set(dayKey(), neuronsUsedToday() + n);
+  usage().used += n;
   void mirrorUsage();
 }
 async function mirrorUsage(): Promise<void> {
@@ -35,7 +43,8 @@ async function mirrorUsage(): Promise<void> {
 }
 
 export class ImageConfigError extends Error {}
-export class ImageLimitError extends Error {}
+export class ImageLimitError extends Error { code = "QUOTA_EXCEEDED"; constructor() { super("Today's free image credits are used up. Showing your saved designs; new ones unlock at 02:00 SAST."); } }
+export const QUOTA_MESSAGE = "Today's free image credits are used up. Showing your saved designs; new ones unlock at 02:00 SAST.";
 
 function stripDataUrl(dataUrl: string): { mime: string; b64: string } | null {
   const m = dataUrl.match(/^data:([^;,]+);base64,([\s\S]*)$/);
@@ -62,11 +71,10 @@ async function cloudflare(prompt: string, model: string, w: number, h: number, r
     console.log(`[img] model=${model} mode=${mode} fields=${fields.join(",")} status=${r.status} ms=${Date.now() - started}`);
     if (!r.ok) {
       const txt = await r.text().catch(() => "");
-      if (/neuron|limit|quota|exceeded|insufficient/i.test(txt) || r.status === 402 || r.status === 429)
-        throw new ImageLimitError(`Cloudflare daily free-tier limit reached (resets 00:00 UTC). ${txt.slice(0, 180)}`);
-      throw new Error(`Cloudflare image model failed (${r.status}): ${txt.slice(0, 200)}`);
+      if (/neuron|limit|quota|exceeded|insufficient/i.test(txt) || r.status === 402 || r.status === 429) { markNeuronsExhausted(); throw new ImageLimitError(); }
+      throw new Error(`Image generation failed (${r.status}). Try again or use a saved design.`);
     }
-    if (ct.startsWith("image/")) { const buf = Buffer.from(await r.arrayBuffer()); spend(model); return `data:${ct};base64,${buf.toString("base64")}`; }
+    if (ct.startsWith("image/")) { let buf = Buffer.from(await r.arrayBuffer()); spend(model); try { buf = await sharp(buf).resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true }).png().toBuffer(); } catch { /* keep original */ } return `data:image/png;base64,${buf.toString("base64")}`; }
     const j = await r.json().catch(() => ({}));
     const b64: string | undefined = j?.result?.image || j?.result?.images?.[0] || j?.image;
     if (!b64) throw new Error(`Cloudflare returned no image for ${model}. Check the model id / input shape in the Workers AI docs.`);
@@ -108,7 +116,16 @@ export async function generateImage(prompt: string, opts: { model?: string; widt
   if (provider === "pollinations") return pollinations(prompt, w, h);
   const mode = opts.mode || (opts.model === MODELS.ad ? "restyle" : "scene");
   const model = opts.model || (mode === "restyle" ? MODELS.ad : MODELS.logo);
-  return cloudflare(prompt, model, w, h, opts.refImages || [], mode, opts.onLog);
+  const { createHash } = await import("crypto");
+  const refSig = (opts.refImages || []).map((r) => `${r.length}:${r.slice(0, 64)}`).join("|");
+  const hash = createHash("sha256").update(`${model}|${prompt}|${refSig}`).digest("hex").slice(0, 32);
+  const cache = gUsage.__imgCache!;
+  const hit = cache.get(hash);
+  if (hit) { opts.onLog?.({ model, mode, fields: ["prompt-hash-cache"], status: 200, ms: 0 }); return hit; }
+  const out = await cloudflare(prompt, model, w, h, opts.refImages || [], mode, opts.onLog);
+  cache.set(hash, out);
+  void uploadToStorage(out, `cache/${hash}.png`).catch(() => {});
+  return out;
 }
 
 /* ---------- text as SVG paths (Vercel librsvg ignores @font-face; paths always render) ---------- */

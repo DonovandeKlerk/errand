@@ -4,7 +4,7 @@ export const maxDuration = 60;
 export async function POST(req: Request) {
   const { business, industry, style = "modern", color = "" } = (await req.json().catch(() => ({}))) as { business?: string; industry?: string; style?: string; color?: string };
   if (!business) return Response.json({ error: "Business name is missing from your profile." }, { status: 400 });
-  const styles = [style, "minimal", "bold", "classic"];
+  const styles = [style, "minimal"]; // 2 generations (was 4) — neuron budget
   try {
     const images = await Promise.all(styles.map((s) => generateImage(
       `flat vector logo for "${business}", a ${industry || "small business"} business, ${s} style, ${color || "strong monochrome brand colour"}, simple icon with clean wordmark, plain white background, no mockup, no watermark`,

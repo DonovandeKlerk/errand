@@ -51,6 +51,19 @@ function categoryFor(desc: string, dir: string): string {
 }
 const lineKey = (l: { date: string; desc: string; amount: number }) => `${l.date}|${l.desc.toLowerCase().trim()}|${Math.round(l.amount)}`;
 
+export const DEMO_PRODUCTS: Product[] = [
+  { id: "demo-cookies", name: "Choc-chip cookies", price: "65", unit: "per box of 12", photo: "/demo/product-cookies.png", cutout: "/demo/product-cookies.png", use: true },
+  { id: "demo-sourdough", name: "Sourdough loaf", price: "55", unit: "each", photo: "/demo/product-sourdough.png", cutout: "/demo/product-sourdough.png", use: true },
+  { id: "demo-rusks", name: "Buttermilk rusks", price: "85", unit: "per 500 g box", photo: "/demo/product-rusks.png", cutout: "/demo/product-rusks.png", use: true },
+];
+const DEMO_ADS: AdGen[] = [1, 2, 3, 4].map((n) => ({
+  img: `/demo/ad-${n}.png`, headline: ["Fresh choc-chip cookies Saturday", "Sourdough, still warm at 8am", "Buttermilk rusks for market day", "Baked Friday. Gone by Saturday."][n - 1],
+  caption: "", productName: ["Choc-chip cookies", "Sourdough loaf", "Buttermilk rusks", "Choc-chip cookies"][n - 1], mode: "real", format: "square", designScore: 100,
+}));
+const QUOTA_MSG = "Today's free image credits are used up. Showing your saved designs; new ones unlock at 02:00 SAST.";
+const isQuotaError = (m: string) => /neuron|quota|daily free|allocation|used up/i.test(m);
+const friendlyAiError = (m: string) => isQuotaError(m) ? QUOTA_MSG : m;
+
 async function extractColors(dataUrl: string): Promise<string[]> {
   try {
     const img = new Image(); img.src = dataUrl; await img.decode();
@@ -110,6 +123,8 @@ export default function Page() {
   const [lbBusy, setLbBusy] = useState(false);
   const [lbScale, setLbScale] = useState(1);
   const lbPinch = useRef(0);
+  const addPhotosRef = useRef<HTMLInputElement>(null);
+  const takePhotoRef = useRef<HTMLInputElement>(null);
   const [userStock, setUserStock] = useState<{ name: string; qty: number; par: number; unit: number }[]>([]);
   const [userEvents, setUserEvents] = useState<{ title: string; when: string; notes?: string }[]>([]);
   const [thread, setThread] = useState<{ role: "user" | "agent"; text?: string; program?: string }[]>([]);
@@ -156,8 +171,13 @@ export default function Page() {
     setUserEvents(store.get("errand-events-user", []));
     setThread(store.get("errand-thread", []));
     void (async () => {
-      const { idbGetProducts } = await import("@/lib/idb");
+      const { idbGetProducts, idbPutProduct } = await import("@/lib/idb");
       const stored = await idbGetProducts();
+      if (!stored.length && savedProfile?.name === "Golden Crust Bakes") {
+        setProducts(DEMO_PRODUCTS); setSelectedIds(DEMO_PRODUCTS.map((p) => p.id)); store.set("errand-selected-products", DEMO_PRODUCTS.map((p) => p.id));
+        for (const p of DEMO_PRODUCTS) void idbPutProduct({ id: p.id, name: p.name, price: p.price, unit: p.unit || "", photo: p.photo, cutout: p.cutout, createdAt: Date.now() }).catch(() => {});
+        return;
+      }
       if (stored.length) { setProducts(stored.map((p) => ({ ...p, use: true }))); return; }
       const legacy = store.get("errand-products", [] as Product[]);
       if (legacy.length) { setProducts(legacy.map((p) => ({ ...p, cutout: p.cutout || p.photo }))); for (const p of legacy) void (await import("@/lib/idb")).idbPutProduct({ id: p.id, name: p.name, price: p.price, photo: p.photo, cutout: p.cutout || p.photo, createdAt: Date.now() }).catch(() => {}); }
@@ -402,13 +422,13 @@ export default function Page() {
             setTimeout(() => runLocal("Generate a logo for my business", p, extra, imported, optsFor()), 350);
           } else if (d.brand) { p = { ...p, brand: d.brand }; saveProfile(p); succeed(id, `Brand colour ${d.brand} saved.`); }
         } else if (id === "generate-logo-ai") {
-          setStatus({ tone: "loading", msg: "Generating 4 logos with Cloudflare Workers AI (flux-1-schnell)…" });
+          setStatus({ tone: "loading", msg: "Generating AI logos with Cloudflare (flux-1-schnell, 4 steps)…" });
           const r = await timedFetch("/api/logo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ business: profile.name, industry: profile.industry, style: "modern", color: profile.brandColors?.join(", ") || profile.brand }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Logo generation failed (${r.status}).`);
           if (typeof j.neuronsLeft === "number") setNeuronsLeft(j.neuronsLeft);
           window.dispatchEvent(new CustomEvent("errand-logos", { detail: { images: j.images, busy: false } }));
-          succeed(id, `4 AI logos generated — pick one above; the SVG templates below still work.`);
+          succeed(id, `${(j.images || []).length} AI logos generated — pick one above; the SVG templates below still work.`);
         } else if (id === "missing-info" && d.fields) {
           const extra2 = { ...profile.extra, ...Object.fromEntries(Object.entries(d.fields).filter(([, v]) => v?.trim())) };
           saveProfile({ ...profile, extra: extra2 });
@@ -510,8 +530,20 @@ export default function Page() {
         } else { resultEvent(id, true); }
       } catch (err) {
         window.dispatchEvent(new CustomEvent("errand-logos", { detail: { busy: false } }));
-        if (id === "generate-ads" || id === "run-weekly-now" || id === "regenerate-ad") setAdError(err instanceof Error ? err.message : "Something failed.");
-        fail(id, err instanceof Error ? err.message : "Something failed.", () => window.dispatchEvent(new CustomEvent("errand-action", { detail: d })));
+        const rawMsg = err instanceof Error ? err.message : "Something failed.";
+        const msg = friendlyAiError(rawMsg);
+        if (isQuotaError(rawMsg) && id === "generate-logo-ai") {
+          window.dispatchEvent(new CustomEvent("errand-logos", { detail: { images: ["/demo/logo-1.png", "/demo/logo-2.png"], busy: false } }));
+          succeed(id, `${QUOTA_MSG} Showing saved logo options.`);
+          return;
+        }
+        if (isQuotaError(rawMsg) && (id === "generate-ads" || id === "run-weekly-now") && profile.name.includes("Golden Crust")) {
+          setGeneratedAds(DEMO_ADS); store.set(store.keys.ads, DEMO_ADS); setAdError(QUOTA_MSG);
+          succeed(id, `${QUOTA_MSG} (Saved designs shown below.)`);
+          return;
+        }
+        if (id === "generate-ads" || id === "run-weekly-now" || id === "regenerate-ad") setAdError(msg);
+        fail(id, msg, () => window.dispatchEvent(new CustomEvent("errand-action", { detail: d })));
       }
     };
     const doneHandler = (e: Event) => notify((e as CustomEvent<string>).detail);
@@ -624,7 +656,7 @@ export default function Page() {
                 style={{ display: "inline-flex", alignItems: "center", gap: 8, border: 0, borderRadius: 999, padding: "13px 24px", fontWeight: 800, fontSize: 15, cursor: draft.name.trim() ? "pointer" : "default", background: draft.name.trim() ? "#171717" : "#d4d4d4", color: "#fff" }}>
                 Create profile <ArrowRight size={16} />
               </button>
-              <button onClick={() => saveProfile(DEMO_PROFILE)} style={{ border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "13px 24px", fontWeight: 750, fontSize: 15, cursor: "pointer", color: "#171717" }}>
+              <button onClick={() => { saveProfile(DEMO_PROFILE); setProducts((xs) => xs.length ? xs : DEMO_PRODUCTS); }} style={{ border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "13px 24px", fontWeight: 750, fontSize: 15, cursor: "pointer", color: "#171717" }}>
                 Use demo business — Golden Crust Bakes
               </button>
             </div>
@@ -802,13 +834,15 @@ export default function Page() {
                   </span>
                 </div>
               </div>
-              <div style={{ fontSize: 12.5, color: "#737373", marginTop: 8 }}>{adMode === "real" ? "Real product: we generate only the background scene, then place your actual cut-out product photo on it — your real product is guaranteed in every ad." : "AI restyle: your product photo is sent to the image model as a reference and restyled into the scene (multipart input_image_0, under 512px)."}</div>
+              <div style={{ fontSize: 12.5, color: "#737373", marginTop: 8 }}>AI images left today: {neuronsLeft == null ? "—" : Math.floor(neuronsLeft)} · {adMode === "real" ? "Real product: we generate only the background scene, then place your actual cut-out product photo on it — your real product is guaranteed in every ad." : "AI restyle: your product photo is sent to the image model as a reference and restyled into the scene (multipart input_image_0, under 512px)."}</div>
 
               {adsTab === "library" ? (
                 <div style={{ marginTop: 14 }}>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                    <label style={{ border: "1px solid #171717", background: "#171717", color: "#fff", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Add photos<input type="file" accept="image/*" multiple aria-label="Add product photos" style={{ display: "none" }} onChange={(e) => { void addProductFiles([...(e.target.files || [])]); e.target.value = ""; }} /></label>
-                    <label style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 750, cursor: "pointer" }}>Take photo<input type="file" accept="image/*" capture="environment" aria-label="Take product photo" style={{ display: "none" }} onChange={(e) => { void addProductFiles([...(e.target.files || [])]); e.target.value = ""; }} /></label>
+                    <button type="button" aria-label="Add photos" onClick={() => addPhotosRef.current?.click()} style={{ border: "1px solid #171717", background: "#171717", color: "#fff", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Add photos</button>
+                    <input ref={addPhotosRef} type="file" accept="image/*" multiple aria-label="Add product photos" style={{ display: "none" }} onChange={(e) => { void addProductFiles([...(e.target.files || [])]); e.target.value = ""; }} />
+                    <button type="button" aria-label="Take photo" onClick={() => takePhotoRef.current?.click()} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 750, cursor: "pointer" }}>Take photo</button>
+                    <input ref={takePhotoRef} type="file" accept="image/*" capture="environment" aria-label="Take product photo" style={{ display: "none" }} onChange={(e) => { void addProductFiles([...(e.target.files || [])]); e.target.value = ""; }} />
                     <span style={{ fontSize: 12.5, color: "#737373" }}>Background is removed on upload — original and cutout are both kept, saved in this browser (IndexedDB).</span>
                   </div>
                   <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void addProductFiles([...e.dataTransfer.files]); }} style={{ border: "1.5px dashed #d4d4d4", borderRadius: 14, padding: products.length ? 10 : "18px 14px", marginTop: 12, textAlign: "center", color: "#737373", fontSize: 13 }}>
@@ -860,8 +894,12 @@ export default function Page() {
 
                   {adError && (
                     <div role="alert" style={{ marginTop: 12, border: "1px solid #fecaca", background: "#fef2f2", borderRadius: 14, padding: "12px 14px", display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-                      <span style={{ fontSize: 13, color: "#991b1b", fontWeight: 700 }}>Ad generation failed: {adError}</span>
-                      <button aria-label="Retry ad generation" onClick={() => window.dispatchEvent(new CustomEvent("errand-action", { detail: { id: "generate-ads" } }))} style={{ border: 0, background: "#991b1b", color: "#fff", borderRadius: 999, padding: "8px 16px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Retry</button>
+                      <span style={{ fontSize: 13, color: "#991b1b", fontWeight: 700 }}>{adError}</span>
+                      {isQuotaError(adError) ? (
+                        <button aria-label="Show saved designs" onClick={() => { setGeneratedAds(DEMO_ADS); store.set(store.keys.ads, DEMO_ADS); setAdError(null); setStatus({ tone: "success", msg: "Saved designs — tap any ad to enlarge or Edit it." }); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "8px 16px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Show saved designs</button>
+                      ) : (
+                        <button aria-label="Retry ad generation" onClick={() => window.dispatchEvent(new CustomEvent("errand-action", { detail: { id: "generate-ads" } }))} style={{ border: 0, background: "#991b1b", color: "#fff", borderRadius: 999, padding: "8px 16px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Retry</button>
+                      )}
                     </div>
                   )}
 
