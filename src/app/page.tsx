@@ -708,7 +708,7 @@ export default function Page() {
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, flexWrap: "wrap", gap: 6 }}>
                               <label style={{ fontSize: 12.5, fontWeight: 700, display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={selectedIds.includes(pr.id)} onChange={() => toggleSelected(pr.id)} /> Use in ads</label>
                               {editProdId === pr.id ? (
-                                <button aria-label={`Save ${pr.name}`} onClick={async () => { await persistProduct(pr); setEditProdId(null); setStatus({ tone: "success", msg: `${pr.name} saved.` }); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Save</button>
+                                <button aria-label={`Save ${pr.name}`} onClick={async () => { await persistProduct(products.find((x) => x.id === pr.id) || pr); setEditProdId(null); setStatus({ tone: "success", msg: `${pr.name} saved.` }); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Save</button>
                               ) : (
                                 <button aria-label={`Edit ${pr.name}`} onClick={() => setEditProdId(pr.id)} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Edit</button>
                               )}
