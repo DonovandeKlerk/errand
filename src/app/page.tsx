@@ -1,0 +1,690 @@
+"use client";
+import "@openuidev/react-ui/styles/index.css";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Renderer } from "@openuidev/react-lang";
+import gsap from "gsap";
+import {
+  LayoutGrid, Briefcase, BookOpen, TrendingUp, Megaphone, ShieldCheck, FileCheck2,
+  Package, CalendarDays, Sparkles, ArrowRight, Check, AlertTriangle, RefreshCw, Link2, Unlink,
+} from "lucide-react";
+import { library } from "@/lib/errand-library";
+import { programFor, ledgerCSV, DEMO_PROFILE, SEED_LEDGER, monthLabel, type BusinessProfile, type LedgerLine, type AgentId, type ProgramOpts } from "@/lib/programs";
+import { parseBankCSV, parseICS, parseEmails, type ImportedData } from "@/lib/importers";
+import { downloadStatement, downloadFilledForm, downloadPurchaseOrder } from "@/lib/pdf";
+import { store } from "@/lib/store";
+
+type Done = { id: number; text: string; time: string };
+type ActionStatus = { tone: "loading" | "success" | "error"; msg: string; retry?: () => void } | null;
+type AdGen = { img: string; headline: string; caption: string; prompt?: string; suggestedPrompt?: string };
+type Product = { id: string; name: string; price: string; photo: string; use: boolean };
+type Weekly = { enabled: boolean; day: string; time: string };
+
+const AGENTS: { id: AgentId; label: string; prompt: string; icon: React.ReactNode }[] = [
+  { id: "overview", label: "Overview", prompt: "What needs me today?", icon: <LayoutGrid size={17} /> },
+  { id: "profile", label: "Profile & logo", prompt: "Generate a logo for my business", icon: <Briefcase size={17} /> },
+  { id: "books", label: "Books", prompt: "Show the books ledger and review lines", icon: <BookOpen size={17} /> },
+  { id: "financials", label: "Financials", prompt: "Income statement, trend and December budget", icon: <TrendingUp size={17} /> },
+  { id: "ads", label: "Ad agent", prompt: "Make ads for Saturday market", icon: <Megaphone size={17} /> },
+  { id: "compliance", label: "Permits & forms", prompt: "Vendor permit application form", icon: <ShieldCheck size={17} /> },
+  { id: "registration", label: "Registration", prompt: "Guide me through company registration", icon: <FileCheck2 size={17} /> },
+  { id: "stock", label: "Stock", prompt: "Low stock levels and reorder", icon: <Package size={17} /> },
+  { id: "calendar", label: "Calendar", prompt: "Show my calendar week and market day", icon: <CalendarDays size={17} /> },
+];
+
+const PROFILE_KEY = "errand-profile-v1";
+const emptyProfile: BusinessProfile = {
+  name: "", tradingName: "", industry: "", description: "", address: "", ownerName: "", ownerId: "",
+  ownerContact: "", regNo: "", taxNo: "", vatNo: "", bank: "", yearEnd: "28 Feb 2027", currency: "R", brand: "#171717", extra: {},
+};
+
+function categoryFor(desc: string, dir: string): string {
+  if (dir === "in") return "Sales";
+  const d = desc.toLowerCase();
+  if (/(flour|egg|butter|stock|wholesale|ingredients|metro)/.test(d)) return "Stock";
+  if (/(rent|stall)/.test(d)) return "Rent";
+  if (/(petrol|fuel|transport)/.test(d)) return "Transport";
+  if (/(wage|salary|helper)/.test(d)) return "Wages";
+  if (/(electric|water|utilities)/.test(d)) return "Utilities";
+  if (/(fee|bank)/.test(d)) return "Bank fees";
+  return "Other";
+}
+const lineKey = (l: { date: string; desc: string; amount: number }) => `${l.date}|${l.desc.toLowerCase().trim()}|${Math.round(l.amount)}`;
+
+async function extractColors(dataUrl: string): Promise<string[]> {
+  try {
+    const img = new Image(); img.src = dataUrl; await img.decode();
+    const cv = document.createElement("canvas"); cv.width = 48; cv.height = 48;
+    const cx = cv.getContext("2d", { willReadFrequently: true }); if (!cx) return [];
+    cx.drawImage(img, 0, 0, 48, 48);
+    const px = cx.getImageData(0, 0, 48, 48).data; const counts = new Map<string, number>();
+    for (let i = 0; i < px.length; i += 16) {
+      const r = px[i], g = px[i + 1], b = px[i + 2], a = px[i + 3];
+      if (a < 200 || (r > 245 && g > 245 && b > 245)) continue;
+      const hex = `#${[r, g, b].map((v) => Math.round(v / 16) * 16 >= 256 ? "ff" : (Math.round(v / 16) * 16).toString(16).padStart(2, "0")).join("")}`;
+      counts.set(hex, (counts.get(hex) || 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c]) => c);
+  } catch { return []; }
+}
+
+interface ErrandDetail { id: string; label?: string; brand?: string; fileName?: string; fields?: Record<string, string>; logoDataUrl?: string; dataUrl?: string; content?: string; status?: string }
+
+export default function Page() {
+  const [hydrated, setHydrated] = useState(false);
+  const [profile, setProfile] = useState<BusinessProfile | null>(null);
+  const [draft, setDraft] = useState<BusinessProfile>(emptyProfile);
+  const [input, setInput] = useState("");
+  const [program, setProgram] = useState("");
+  const [streaming, setStreaming] = useState(false);
+  const [mode, setMode] = useState<string>("");
+  const [active, setActive] = useState<AgentId>("overview");
+  const [done, setDone] = useState<Done[]>([]);
+  const [showDone, setShowDone] = useState(false);
+  const [extra, setExtra] = useState<LedgerLine[]>([]);
+  const [imported, setImported] = useState<ImportedData>({ events: [], txns: [], emails: [] });
+  const [reviews, setReviews] = useState<string[]>([]);
+  const [permits, setPermits] = useState<Record<string, string>>({});
+  const [productPhoto, setProductPhoto] = useState<string>("");
+  const [productName, setProductName] = useState("");
+  const [generatedAds, setGeneratedAds] = useState<AdGen[]>([]);
+  const [uploads, setUploads] = useState<{ name: string; preview?: string }[]>([]);
+  const [pendingLines, setPendingLines] = useState<LedgerLine[]>([]);
+  const [regSteps, setRegSteps] = useState<{ title: string; detail: string }[]>([]);
+  const [regUrl, setRegUrl] = useState("");
+  const [status, setStatus] = useState<ActionStatus>(null);
+  const [missingKeys, setMissingKeys] = useState<string[]>([]);
+  const [googleOn, setGoogleOn] = useState(false);
+  const [showConnections, setShowConnections] = useState(false);
+  const [neuronsLeft, setNeuronsLeft] = useState<number | null>(null);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [adFormat, setAdFormat] = useState("square");
+  const [inboxAds, setInboxAds] = useState<AdGen[]>([]);
+  const [weekly, setWeekly] = useState<Weekly>({ enabled: false, day: "Saturday", time: "09:00" });
+  const [logoPreview, setLogoPreview] = useState<{ before: string; after: string } | null>(null);
+  const prevLogoRef = useRef<string | undefined>(undefined);
+  const initializedRef = useRef(false);
+  const [thesysCalls, setThesysCalls] = useState<number>(() => { try { const u = JSON.parse(localStorage.getItem("errand-thesys-usage") || "{}"); return u.month === new Date().toISOString().slice(0, 7) ? (u.count || 0) : 0; } catch { return 0; } });
+  const runRef = useRef(0);
+  const lastPrompt = useRef("What needs me today?");
+
+  useEffect(() => {
+    const savedProfile = store.get(PROFILE_KEY, null as BusinessProfile | null);
+    const savedLogo = store.get("errand-logo-data", "");
+    setProfile(savedProfile && !savedProfile.logo && savedLogo ? { ...savedProfile, logo: savedLogo } : savedProfile);
+    setExtra(store.get(store.keys.ledgerExtra, []));
+    setImported(store.get(store.keys.imported, { events: [], txns: [], emails: [] }));
+    setDone(store.get(store.keys.done, []));
+    setReviews(store.get(store.keys.reviews, []));
+    setPermits(store.get(store.keys.permits, {}));
+    setProductPhoto(store.get(store.keys.productPhoto, ""));
+    setGeneratedAds(store.get(store.keys.ads, []));
+    setUploads(store.get(store.keys.uploads, []));
+    setRegSteps(store.get(store.keys.regSteps, []));
+    setProducts(store.get("errand-products", []));
+    setInboxAds(store.get("errand-ads-inbox", []));
+    setWeekly(store.get("errand-weekly", { enabled: false, day: "Saturday", time: "09:00" }));
+    setProfile((prev) => { if (prev && /····.*····/.test(prev.bank)) { const clean = prev.bank.replace(/\s*····\s*····/, " ····"); const fixed = { ...prev, bank: clean }; store.set(PROFILE_KEY, fixed); return fixed; } return prev; });
+    setHydrated(true);
+    fetch("/api/health").then((r) => r.json()).then((h) => {
+      if (Array.isArray(h.missing)) setMissingKeys(h.missing);
+      if (h.googleConfigured) setGoogleOn(false);
+    }).catch(() => setMissingKeys(["server health endpoint unreachable"]));
+    const q = new URLSearchParams(location.search);
+    if (q.get("gcal") === "connected") { setGoogleOn(true); void loadGoogle(); }
+    if (q.get("gcal") === "error") setStatus({ tone: "error", msg: "Google connection failed. Check GOOGLE_CLIENT_ID/SECRET and the redirect URI in Google Cloud Console, then retry." });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const optsFor = useCallback((o: Partial<ProgramOpts> = {}): ProgramOpts => ({
+    reviews, permits, regSteps: regSteps.length ? regSteps : undefined, productName: productName || undefined, neuronsLeft, ...o,
+  }), [reviews, permits, regSteps, productName, neuronsLeft]);
+
+  const run = useCallback(async (promptRaw: string, prof?: BusinessProfile, ex?: LedgerLine[], imp?: ImportedData, opts?: ProgramOpts) => {
+    const prompt = promptRaw.trim(); const p = prof || profile; if (!prompt || !p) return;
+    lastPrompt.current = prompt;
+    const runId = ++runRef.current;
+    setInput("");
+    const cacheKey = "errand-cache:" + prompt.toLowerCase().slice(0, 80);
+    let cached = "";
+    try { cached = localStorage.getItem(cacheKey) || ""; } catch {}
+    if (cached) { setProgram(cached); } else { setProgram(""); }
+    setStreaming(true);
+    const steps = ["Reading your profile…", "Checking the ledger…", "Building your screen…"];
+    let stepI = 0;
+    setStatus({ tone: "loading", msg: steps[0] });
+    const stepTimer = setInterval(() => { stepI = Math.min(stepI + 1, steps.length - 1); if (runRef.current === runId) setStatus({ tone: "loading", msg: steps[stepI] }); }, 4000);
+    const exx = ex ?? extra, impx = imp ?? imported, optx = opts ?? optsFor();
+    const local = () => programFor(prompt, p, exx, impx, optx);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 25000);
+    try {
+      const res = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ prompt, profile: p, context: { txns: impx.txns, events: impx.events, emails: impx.emails, stock: [], neuronsLeft } }) });
+      clearTimeout(timer);
+      if (!res.ok || !res.body) throw new Error(`Agent endpoint ${res.status}`);
+      const m = res.headers.get("x-errand-mode") || ""; setMode(m);
+      if (m === "live") setThesysCalls((c) => { const n = c + 1; try { localStorage.setItem("errand-thesys-usage", JSON.stringify({ month: new Date().toISOString().slice(0, 7), count: n })); } catch {} return n; });
+      const reader = res.body.getReader(); const dec = new TextDecoder(); let acc = "";
+      for (;;) {
+        const { done: end, value } = await reader.read(); if (end) break;
+        if (runRef.current !== runId) return;
+        acc += dec.decode(value, { stream: true }); setProgram(acc);
+      }
+      if (!acc.trim()) throw new Error("empty");
+      try { localStorage.setItem(cacheKey, acc); } catch {}
+      setStatus(null);
+    } catch (err) {
+      clearTimeout(timer);
+      if (runRef.current !== runId) return;
+      const timedOut = err instanceof DOMException && err.name === "AbortError";
+      setStatus({ tone: "error", msg: timedOut ? "The agent took longer than 25 seconds. Showing the last saved screen — tap Retry." : "Live agent unreachable — showing the built-in screen instead.", retry: () => void run(prompt, p, exx, impx, optx) });
+      if (!cached) {
+        const full = local(); const lines = full.split("\n");
+        for (let i = 0; i < lines.length; i++) { if (runRef.current !== runId) return; setProgram(lines.slice(0, i + 1).join("\n")); await new Promise((r) => setTimeout(r, 60)); }
+      }
+    } finally { clearInterval(stepTimer); clearTimeout(timer); }
+    if (runRef.current === runId) setStreaming(false);
+  }, [profile, extra, imported, optsFor, neuronsLeft]);
+
+  const runLocal = useCallback((prompt: string, p: BusinessProfile, ex: LedgerLine[], imp: ImportedData, opts: ProgramOpts) => {
+    lastPrompt.current = prompt; runRef.current++;
+    setProgram(programFor(prompt, p, ex, imp, opts)); setStreaming(false); setMode("demo");
+  }, []);
+
+  useEffect(() => { if (hydrated && profile && !initializedRef.current) { initializedRef.current = true; void run(`${monthLabel()} — what needs me today?`, profile); } }, [profile, hydrated]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const ctx = gsap.context(() => { gsap.fromTo(".dl-in", { y: 16, opacity: 0 }, { y: 0, opacity: 1, duration: .65, stagger: .07, ease: "power3.out" }); });
+    return () => ctx.revert();
+  }, [profile]);
+
+  const notify = useCallback((text: string) => {
+    setDone((d) => { const next = d.some((x) => x.text === text) ? d : [{ id: Date.now() + Math.random(), text, time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }, ...d]; store.set(store.keys.done, next); return next; });
+  }, []);
+
+  const saveProfile = (p: BusinessProfile) => {
+    setProfile(p);
+    // A full-size logo data URL can blow the localStorage quota and silently drop the whole profile.
+    if (!store.set(PROFILE_KEY, p)) {
+      const { logo, ...rest } = p;
+      if (logo && logo.length < 1_500_000) store.set("errand-logo-data", logo);
+      store.set(PROFILE_KEY, logo && logo.length < 1_500_000 ? p : rest);
+    }
+    import("@/lib/supabase").then((m) => void m.mirrorProfileToSupabase(p)).catch(() => {});
+  };
+
+  const resultEvent = (id: string, ok: boolean) => window.dispatchEvent(new CustomEvent("errand-action-result", { detail: { id, ok } }));
+
+  const succeed = (id: string, msg: string) => { resultEvent(id, true); setStatus({ tone: "success", msg }); notify(msg); };
+  const fail = (id: string, msg: string, retry?: () => void) => { resultEvent(id, false); setStatus({ tone: "error", msg, retry }); };
+
+  async function loadGoogle() {
+    try {
+      const [cal, mail] = await Promise.all([fetch("/api/google/calendar").then((r) => r.json()), fetch("/api/google/gmail").then((r) => r.json())]);
+      if (cal.error && mail.error) throw new Error(cal.error || mail.error);
+      setImported((prev) => {
+        const next = { ...prev, events: cal.events?.length ? cal.events : prev.events, emails: mail.emails?.length ? mail.emails : prev.emails };
+        store.set(store.keys.imported, next); return next;
+      });
+      setGoogleOn(true);
+      setStatus({ tone: "success", msg: `Google connected — ${cal.events?.length || 0} upcoming events, ${mail.emails?.length || 0} important emails in the last 14 days.` });
+      notify("Google Calendar & Gmail connected");
+    } catch (e) { fail("connect-google", e instanceof Error ? e.message : "Google fetch failed."); }
+  }
+
+  const goAgent = (a: (typeof AGENTS)[number]) => { setActive(a.id); void run(a.prompt); };
+
+  // ---- errand-action handler: every branch resolves loading -> success-on-screen or error+retry ----
+  useEffect(() => {
+    const handler = async (e: Event) => {
+      const d = (e as CustomEvent<ErrandDetail>).detail;
+      if (!d?.id || !profile) return;
+      const id = d.id;
+      try {
+        if (id === "logo-pick") {
+          let p = { ...profile };
+          if (d.logoDataUrl) {
+            prevLogoRef.current = profile.logo;
+            setStatus({ tone: "loading", msg: "Removing the logo background (in your browser)…" });
+            let transparent = d.logoDataUrl;
+            let removed = false;
+            try { const { removeBackground } = await import("@/lib/bgremove"); transparent = await removeBackground(d.logoDataUrl); removed = true; } catch { /* keep original if removal unavailable */ }
+            const colors = await extractColors(transparent);
+            p = { ...p, logo: transparent, brandColors: colors, brand: colors[0] || p.brand };
+            const small = transparent.length < 1_500_000 ? transparent : undefined;
+            if (small) store.set("errand-logo-data", small);
+            setLogoPreview({ before: d.logoDataUrl, after: transparent });
+            saveProfile(p);
+            succeed(id, removed ? `Transparent logo saved${colors.length ? ` — brand colours ${colors.join(", ")}` : ""}. Background removed; preview above — Undo available.` : `Logo saved to your profile.`);
+            setTimeout(() => runLocal("Generate a logo for my business", p, extra, imported, optsFor()), 350);
+          } else if (d.brand) { p = { ...p, brand: d.brand }; saveProfile(p); succeed(id, `Brand colour ${d.brand} saved.`); }
+        } else if (id === "generate-logo-ai") {
+          setStatus({ tone: "loading", msg: "Generating 4 logos with Cloudflare Workers AI (flux-1-schnell)…" });
+          const r = await fetch("/api/logo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ business: profile.name, industry: profile.industry, style: "modern", color: profile.brandColors?.join(", ") || profile.brand }) });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error || `Logo generation failed (${r.status}).`);
+          if (typeof j.neuronsLeft === "number") setNeuronsLeft(j.neuronsLeft);
+          window.dispatchEvent(new CustomEvent("errand-logos", { detail: { images: j.images, busy: false } }));
+          succeed(id, `4 AI logos generated — pick one above; the SVG templates below still work.`);
+        } else if (id === "missing-info" && d.fields) {
+          const extra2 = { ...profile.extra, ...Object.fromEntries(Object.entries(d.fields).filter(([, v]) => v?.trim())) };
+          saveProfile({ ...profile, extra: extra2 });
+          succeed(id, "Saved to your profile — the form preview below now includes it. You stayed on this page.");
+          setTimeout(() => runLocal(lastPrompt.current, { ...profile, extra: extra2 }, extra, imported, optsFor()), 350);
+        } else if (id === "permit-status" && d.label && d.status) {
+          const next = { ...permits, [d.label]: d.status }; setPermits(next); store.set(store.keys.permits, next);
+          resultEvent(id, true);
+          if (d.status === "done") succeed(id, `${d.label} marked done — saved.`);
+          else setStatus({ tone: "success", msg: `${d.label}: ${d.status} — saved.` });
+        } else if (id === "review-accept" && d.label) {
+          const key = d.label.includes("Corner") ? "Corner Store cash slip" : "Neighbour payment";
+          const next = [...new Set([...reviews, key])]; setReviews(next); store.set(store.keys.reviews, next);
+          // book it: add matching ledger line for corner store
+          let exNext = extra;
+          if (key === "Corner Store cash slip") {
+            const line: LedgerLine = { date: "4 Nov", desc: "Corner Store cash slip", category: "Stock", amount: 86, dir: "out", conf: 100 };
+            if (![...extra, ...SEED_LEDGER].some((l) => lineKey(l) === lineKey(line))) { exNext = [line, ...extra]; setExtra(exNext); store.set(store.keys.ledgerExtra, exNext); }
+          }
+          succeed(id, `Booked: ${d.label} — decision saved, other review cards untouched.`);
+          setTimeout(() => runLocal("Show the books ledger and review lines", profile, exNext, imported, optsFor({ reviews: next })), 400);
+        } else if (id === "review-recat" && d.label && d.fields?.category) {
+          succeed(id, `Recategorised "${d.label}" to ${d.fields.category} — tap Accept to book it under ${d.fields.category}.`);
+        } else if (id === "download-statement") {
+          setStatus({ tone: "loading", msg: "Building branded PDF…" });
+          await downloadStatement(profile, extra);
+          succeed(id, `Income statement PDF downloaded for ${profile.name}.`);
+        } else if (id === "download-form") {
+          setStatus({ tone: "loading", msg: "Filling the permit PDF (signature left blank)…" });
+          await downloadFilledForm(profile);
+          succeed(id, "Filled permit PDF downloaded — signature field is blank for you to sign.");
+        } else if (id === "export-csv") {
+          const csv = ledgerCSV(profile, extra);
+          const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+          const a = document.createElement("a"); a.href = url; a.download = "errand-ledger.csv"; a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+          succeed(id, `Ledger CSV downloaded (${extra.length + 10} lines, recalculated from current data).`);
+        } else if (id === "ad-copy") {
+          const txt = d.fields?.caption || d.label || "";
+          await navigator.clipboard.writeText(txt);
+          succeed(id, "Full caption copied (headline + body). Paste into Instagram/Facebook.");
+        } else if (id === "draft-order") {
+          setStatus({ tone: "loading", msg: "Drafting purchase order PDF with your logo…" });
+          const r = await downloadPurchaseOrder(profile, d.label || "Bread flour");
+          succeed(id, `Purchase order for ${r.item} × ${r.qty} downloaded — show it over more logos above. Option to email: use your mail app with the PDF attached.`);
+        } else if (id === "generate-ads" || id === "run-weekly-now") {
+          const selected = products.filter((x) => x.use);
+          const refs = selected.map((x) => x.photo);
+          const contactLine = [profile.ownerContact, profile.extra?.["Email"], profile.extra?.["Website"], profile.address].filter(Boolean).join(" · ");
+          setStatus({ tone: "loading", msg: `Generating 4 ads (${adFormat}) with Cloudflare…` });
+          const r = await fetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: selected[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, offer: "", brandColors: profile.brandColors || [profile.brand], productImage: refs[0], productImages: refs.slice(1), logoImage: profile.logo, contactLine }) });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error || `Ad generation failed (${r.status}).`);
+          if (typeof j.neuronsLeft === "number") setNeuronsLeft(j.neuronsLeft);
+          const ads: AdGen[] = (j.images as string[]).map((img, i) => ({ img, headline: j.headlines?.[i] || "Market day", caption: j.captions?.[i] || "", prompt: j.prompts?.[i] || "", suggestedPrompt: j.prompts?.[i] || "" }));
+          if (id === "run-weekly-now") { setInboxAds(ads); store.set("errand-ads-inbox", ads); succeed(id, `4 fresh ads landed in your Ads Inbox below — marked New. Nothing posts until you approve.`); }
+          else { setGeneratedAds(ads); store.set(store.keys.ads, ads); succeed(id, `4 ads generated — see the gallery below this screen.`); }
+        } else if (id === "regenerate-ad") {
+          const idx = Number(d.fields?.index ?? -1); const promptText = d.fields?.prompt || "";
+          const target = generatedAds[idx]; if (!target || idx < 0) throw new Error("That ad no longer exists — regenerate the set.");
+          setStatus({ tone: "loading", msg: `Regenerating ad ${idx + 1} from your prompt…` });
+          const selected = products.filter((x) => x.use);
+          const contactLine = [profile.ownerContact, profile.extra?.["Email"], profile.extra?.["Website"], profile.address].filter(Boolean).join(" · ");
+          const r = await fetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: selected[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, headline: target.headline, brandColors: profile.brandColors || [profile.brand], productImage: selected[0]?.photo, logoImage: profile.logo, contactLine, promptOverride: promptText, count: 1 }) });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error || `Regeneration failed (${r.status}).`);
+          const next = generatedAds.map((a, i2) => i2 === idx ? { ...a, img: j.images[0], prompt: promptText } : a);
+          setGeneratedAds(next); store.set(store.keys.ads, next);
+          succeed(id, `Ad ${idx + 1} regenerated from your prompt.`);
+        } else if (id === "connect-google") {
+          succeed(id, "Google APIs are intentionally off (free-only stack). Use Import calendar .ics / import .eml in the sidebar — same screens, no account needed.");
+        } else if (id === "document-upload" && d.fileName) {
+          const ups = [{ name: d.fileName, preview: d.dataUrl && d.dataUrl.startsWith("data:image") ? d.dataUrl : undefined }, ...uploads].slice(0, 8);
+          setUploads(ups); store.set(store.keys.uploads, ups.map((u) => ({ name: u.name, preview: u.preview && u.preview.length < 400000 ? u.preview : undefined })));
+          setStatus({ tone: "loading", msg: `Reading ${d.fileName}…` });
+          if (d.dataUrl && d.dataUrl.startsWith("data:image")) {
+            if (/product/i.test(d.label || "") || active === "ads") { setProductPhoto(d.dataUrl); store.set(store.keys.productPhoto, d.dataUrl.length < 1_500_000 ? d.dataUrl : ""); setProductName(d.fileName.replace(/\.[^.]+$/, "").replace(/[-_]/g, " ")); succeed(id, `Product photo saved with preview: ${d.fileName}. Tap "Generate 4 ads with AI" to use it.`); }
+            else {
+              const r = await fetch("/api/parse", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ dataUrl: d.dataUrl }) });
+              const j = await r.json().catch(() => ({}));
+              if (!r.ok) throw new Error(j.error || `Parsing failed (${r.status}). CSV import still works.`);
+              const lines: LedgerLine[] = (j.lines || []).map((l: LedgerLine) => ({ ...l, amount: Math.abs(Number(l.amount)) }));
+              if (!lines.length) throw new Error("No lines could be read from that image. Try a clearer, straight-on photo.");
+              setPendingLines(lines);
+              succeed(id, `${lines.length} lines read from ${d.fileName} — check the preview table below, then tap Confirm to post to the ledger.`);
+            }
+          } else if (d.content) {
+            await handleTextUpload(d.fileName, d.content);
+          } else succeed(id, `Filed: ${d.fileName} (preview saved).`);
+        } else if (id.startsWith("goto-")) {
+          const target = AGENTS.find((a) => a.id === id.replace("goto-", ""));
+          if (target) { setActive(target.id); resultEvent(id, true); void run(target.prompt); }
+        } else { resultEvent(id, true); }
+      } catch (err) {
+        window.dispatchEvent(new CustomEvent("errand-logos", { detail: { busy: false } }));
+        fail(id, err instanceof Error ? err.message : "Something failed.", () => window.dispatchEvent(new CustomEvent("errand-action", { detail: d })));
+      }
+    };
+    const doneHandler = (e: Event) => notify((e as CustomEvent<string>).detail);
+    window.addEventListener("errand-action", handler);
+    window.addEventListener("daylight-done", doneHandler);
+    return () => { window.removeEventListener("errand-action", handler); window.removeEventListener("daylight-done", doneHandler); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile, extra, imported, permits, reviews, active, productPhoto, productName, googleOn, uploads, optsFor, products, adFormat, generatedAds, inboxAds]);
+
+  async function handleTextUpload(fileName: string, content: string) {
+    if (/\.csv$/i.test(fileName) || /amount|date/.test(content.split("\n")[0].toLowerCase())) {
+      const txns = parseBankCSV(content);
+      if (!txns.length) throw new Error("No amounts found in that CSV. Check the header row has an amount column.");
+      const lines: LedgerLine[] = txns.map((t) => ({ date: t.date || "Imported", desc: t.desc, category: categoryFor(t.desc, t.amount >= 0 ? "in" : "out"), amount: Math.abs(t.amount), dir: t.amount >= 0 ? "in" : "out", conf: 88 }));
+      const seen = new Set([...extra, ...lines].map(lineKey));
+      const fresh = lines.filter((l, i, arr) => [...extra, ...SEED_LEDGER].every((x) => lineKey(x) !== lineKey(l)) && arr.findIndex((y) => lineKey(y) === lineKey(l)) === i);
+      void seen;
+      const next = [...fresh, ...extra]; setExtra(next); store.set(store.keys.ledgerExtra, next);
+      setImported((prev) => { const n = { ...prev, txns }; store.set(store.keys.imported, n); return n; });
+      succeed("document-upload", `${fresh.length} new lines posted (dates and signs kept, ${lines.length - fresh.length} duplicates skipped) — totals recalculated below.`);
+      runLocal("Show the books ledger and review lines", profile!, next, { ...imported, txns }, optsFor());
+    } else if (/BEGIN:VEVENT/i.test(content) || /\.ics$/i.test(fileName)) {
+      const events = parseICS(content);
+      setImported((prev) => { const n = { ...prev, events }; store.set(store.keys.imported, n); return n; });
+      succeed("document-upload", `${events.length} calendar events added — open Calendar to see them.`);
+      runLocal("Show my calendar week and market day", profile!, extra, { ...imported, events }, optsFor());
+    } else if (/from:/i.test(content) && /subject:/i.test(content)) {
+      const emails = parseEmails(content);
+      setImported((prev) => { const n = { ...prev, emails }; store.set(store.keys.imported, n); return n; });
+      succeed("document-upload", `${emails.length} important emails filed — see Overview.`);
+      runLocal("What needs me today?", profile!, extra, { ...imported, emails }, optsFor());
+    } else {
+      succeed("document-upload", `Filed ${fileName}. Drop a CSV statement, .ics calendar, .eml inbox, or a slip photo and I'll parse it.`);
+    }
+  }
+
+  const onImportFile = async (kind: "txns" | "events", file: File) => {
+    setStatus({ tone: "loading", msg: `Reading ${file.name}…` });
+    try { await handleTextUpload(file.name, await file.text()); }
+    catch (e) { setStatus({ tone: "error", msg: e instanceof Error ? e.message : "Import failed.", retry: () => void onImportFile(kind, file) }); }
+  };
+
+  const confirmPending = () => {
+    const seen = new Set([...extra, ...SEED_LEDGER].map(lineKey));
+    const fresh = pendingLines.filter((l) => !seen.has(lineKey(l)));
+    const next = [...fresh, ...extra]; setExtra(next); store.set(store.keys.ledgerExtra, next);
+    setPendingLines([]);
+    succeed("document-upload", `${fresh.length} lines posted to the ledger (${pendingLines.length - fresh.length} duplicates skipped). Totals updated.`);
+    runLocal("Show the books ledger and review lines", profile!, next, imported, optsFor());
+  };
+
+  const buildRegistration = async () => {
+    if (!/^https?:\/\//.test(regUrl)) { setStatus({ tone: "error", msg: "Paste a full registry URL starting with https:// (e.g. the CIPC eServices page)." }); return; }
+    setStatus({ tone: "loading", msg: "Fetching the registry page and building steps…" });
+    try {
+      const r = await fetch("/api/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: regUrl, profile }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `Fetch failed (${r.status}).`);
+      setRegSteps(j.steps); store.set(store.keys.regSteps, j.steps);
+      succeed("register", `Steps built from ${regUrl} — pre-filled from your profile. You submit/pay on the official site.`);
+      runLocal("Guide me through company registration", profile!, extra, imported, optsFor({ regSteps: j.steps }));
+    } catch (e) { setStatus({ tone: "error", msg: e instanceof Error ? e.message : "Could not build steps.", retry: () => void buildRegistration() }); }
+  };
+
+  const resetProfile = () => {
+    if (!confirm("Reset everything? Profile, ledger imports, logo, ads and uploads in this browser will be cleared.")) return;
+    Object.values(store.keys).forEach((k) => localStorage.removeItem(k));
+    localStorage.removeItem(PROFILE_KEY); localStorage.removeItem("errand-logo-data");
+    setProfile(null); setDraft(emptyProfile); setExtra([]); setImported({ events: [], txns: [], emails: [] });
+    setReviews([]); setPermits({}); setGeneratedAds([]); setUploads([]); setProductPhoto(""); setRegSteps([]); setDone([]);
+  };
+
+  /* ---------------- onboarding ---------------- */
+  if (!hydrated) return <div style={{ minHeight: "100vh", background: "#f5f5f5", display: "grid", placeItems: "center", color: "#737373", fontFamily: "system-ui" }}>Loading Errand…</div>;
+  if (!profile) {
+    const field = (label: string, key: keyof BusinessProfile, span?: number) => (
+      <label key={key} style={{ fontSize: 12.5, fontWeight: 650, color: "#525252", gridColumn: span ? "span 2" : undefined }}>{label}
+        <input value={String(draft[key] ?? "")} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+          style={{ display: "block", width: "100%", boxSizing: "border-box", marginTop: 5, border: "1px solid #e5e5e5", borderRadius: 12, padding: "11px 13px", fontSize: 14.5, background: "#fff", color: "#171717" }} />
+      </label>
+    );
+    return (
+      <div style={{ minHeight: "100vh", background: "#f5f5f5", fontFamily: "ui-sans-system,-apple-system,'Segoe UI',sans-serif", color: "#171717" }}>
+        <div style={{ maxWidth: 760, margin: "0 auto", padding: "48px 24px 80px" }}>
+          <div className="dl-in" style={{ fontSize: 12, letterSpacing: ".16em", fontWeight: 850, color: "#737373" }}>ERRAND · YOUR BUSINESS, HANDLED</div>
+          <h1 className="dl-in" style={{ fontSize: "clamp(32px,5vw,52px)", letterSpacing: "-.03em", lineHeight: 1.05, fontWeight: 850, margin: "14px 0 10px" }}>Tell us about your business.<br />Agents take it from here.</h1>
+          <p className="dl-in" style={{ color: "#737373", fontSize: 16, lineHeight: 1.55, marginBottom: 26 }}>Typed once, used everywhere: books, statements, ads, permits and forms all read this profile. Nothing is typed twice.</p>
+          <div className="dl-in" style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 24, padding: "26px 26px 30px", boxShadow: "0 24px 60px rgba(0,0,0,.07)" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+              {field("Business name", "name")} {field("Trading name", "tradingName")}
+              {field("Industry", "industry")} {field("Currency (e.g. R)", "currency")}
+              {field("Description", "description", 2)} {field("Address", "address", 2)}
+              {field("Owner name", "ownerName")} {field("Owner ID number", "ownerId")}
+              {field("Owner contact", "ownerContact")} {field("Financial year end", "yearEnd")}
+              {field("Registration number", "regNo")} {field("Tax number", "taxNo")}
+              {field("VAT number", "vatNo")} {field("Bank details", "bank")}
+            </div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 24 }}>
+              <button disabled={!draft.name.trim()} onClick={() => saveProfile(draft.name.trim() ? draft : { ...draft, name: "My business" })}
+                style={{ display: "inline-flex", alignItems: "center", gap: 8, border: 0, borderRadius: 999, padding: "13px 24px", fontWeight: 800, fontSize: 15, cursor: draft.name.trim() ? "pointer" : "default", background: draft.name.trim() ? "#171717" : "#d4d4d4", color: "#fff" }}>
+                Create profile <ArrowRight size={16} />
+              </button>
+              <button onClick={() => saveProfile(DEMO_PROFILE)} style={{ border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "13px 24px", fontWeight: 750, fontSize: 15, cursor: "pointer", color: "#171717" }}>
+                Use demo business — Golden Crust Bakes
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  /* ---------------- app shell ---------------- */
+  return (
+    <div style={{ minHeight: "100vh", background: "#f5f5f5", fontFamily: "ui-sans-system,-apple-system,'Segoe UI',sans-serif", color: "#171717" }}>
+      <div className="errand-shell" style={{ display: "flex", minHeight: "100vh", maxWidth: 1240, margin: "0 auto" }}>
+        <style>{`@media (max-width:820px){ .errand-shell{flex-direction:column} .errand-side{position:fixed;bottom:0;left:0;right:0;z-index:60;width:100% !important;flex-direction:row !important;overflow-x:auto;background:#fff;border-right:0 !important;border-top:1px solid #e5e5e5;padding:8px 10px !important;align-items:center} .errand-side .brand-block{display:none !important} .errand-side .side-label{display:none} .errand-side .side-profile,.errand-side .side-foot{display:none !important} .errand-side button{white-space:nowrap} .errand-main{padding-bottom:104px !important} }`}</style>
+        <aside className="dl-in errand-side" style={{ width: 248, flex: "0 0 auto", padding: "26px 16px", borderRight: "1px solid #e5e5e5", display: "flex", flexDirection: "column", gap: 4 }}>
+          <div className="brand-block" style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 8px 4px" }}>
+            {profile.logo ? <img src={profile.logo} alt="Business logo" style={{ width: 34, height: 34, borderRadius: 10, objectFit: "cover", border: "1px solid #e5e5e5" }} /> :
+            <span style={{ width: 34, height: 34, borderRadius: 10, background: profile.brand || "#171717", color: "#fff", display: "grid", placeItems: "center", fontWeight: 900, fontSize: 14 }}>{profile.name.split(/\s+/).slice(0, 2).map((s) => s[0]).join("")}</span>}
+            <span><b style={{ fontSize: 17, letterSpacing: "-.02em" }}>Errand</b><span style={{ display: "block", fontSize: 11.5, color: "#737373" }}>Your business, handled.</span></span>
+          </div>
+          <div className="side-profile" style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 14, padding: "11px 13px", margin: "10px 0 14px" }}>
+            <b style={{ fontSize: 13.5 }}>{profile.name}</b>
+            <span style={{ display: "block", fontSize: 12, color: "#737373", marginTop: 2 }}>{profile.industry}</span>
+            {profile.brandColors?.length ? <span style={{ display: "flex", gap: 5, marginTop: 8 }}>{profile.brandColors.map((c) => <span key={c} title={c} style={{ width: 16, height: 16, borderRadius: 5, background: c, border: "1px solid #e5e5e5" }} />)}</span> : null}
+          </div>
+          {AGENTS.map((a) => (
+            <button key={a.id} aria-label={a.label} onClick={() => goAgent(a)} style={{ display: "flex", alignItems: "center", gap: 11, textAlign: "left", border: 0, borderRadius: 12, padding: "10px 12px", fontSize: 14, whiteSpace: "nowrap", fontWeight: active === a.id ? 800 : 600, cursor: "pointer", background: active === a.id ? "#171717" : "transparent", color: active === a.id ? "#fff" : "#404040" }}>
+              <span style={{ display: "grid", placeItems: "center", color: active === a.id ? "#fff" : "#737373" }}>{a.icon}</span><span className="side-label">{a.label}</span>
+            </button>
+          ))}
+          <div className="side-foot" style={{ marginTop: "auto" }}>
+            <div style={{ display: "grid", gap: 8 }}>
+              <label style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "9px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
+                Import bank CSV
+                <input type="file" accept=".csv,text/csv" aria-label="Import bank CSV" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImportFile("txns", f); e.target.value = ""; }} />
+              </label>
+              <label style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "9px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
+                Import calendar .ics
+                <input type="file" accept=".ics,text/calendar" aria-label="Import calendar ICS" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImportFile("events", f); e.target.value = ""; }} />
+              </label>
+              <button onClick={resetProfile} aria-label="Reset profile" style={{ border: 0, background: "transparent", color: "#a3a3a3", fontSize: 12.5, fontWeight: 650, cursor: "pointer", padding: 6 }}>Reset profile</button>
+            </div>
+          </div>
+        </aside>
+
+        <main className="errand-main" style={{ flex: 1, minWidth: 0, padding: "26px 28px 40px" }}>
+          <form onSubmit={(e) => { e.preventDefault(); void run(input); }} className="dl-in" style={{ display: "flex", alignItems: "center", gap: 6, background: "#fff", border: "1px solid #e5e5e5", borderRadius: 999, padding: 6, boxShadow: "0 14px 36px rgba(0,0,0,.07)" }}>
+            <span style={{ paddingLeft: 12, color: "#737373", display: "grid", placeItems: "center" }}><Sparkles size={17} /></span>
+            <input ref={undefined} value={input} onChange={(e) => setInput(e.target.value)} placeholder={`Ask anything — try “make an ad for Saturday” or “show the budget”…`} style={{ flex: 1, border: 0, outline: "none", background: "transparent", padding: "9px 6px", fontSize: 15, minWidth: 0 }} />
+            <button type="submit" disabled={streaming} aria-label="Ask" style={{ display: "flex", alignItems: "center", gap: 7, border: 0, borderRadius: 999, padding: "11px 20px", fontWeight: 800, fontSize: 14.5, cursor: streaming ? "default" : "pointer", background: streaming ? "#d4d4d4" : "#171717", color: "#fff", flex: "0 0 auto" }}>
+              {streaming ? "Working…" : <>Ask <ArrowRight size={16} /></>}
+            </button>
+          </form>
+
+
+          {status && (
+            <div role="status" style={{ display: "flex", gap: 10, alignItems: "center", background: status.tone === "error" ? "#fef2f2" : status.tone === "success" ? "#f0fdf4" : "#fff", border: `1px solid ${status.tone === "error" ? "#fecaca" : status.tone === "success" ? "#bbf7d0" : "#e5e5e5"}`, color: status.tone === "error" ? "#991b1b" : "#171717", borderRadius: 14, padding: "11px 15px", marginTop: 12, fontSize: 13.5, fontWeight: 600 }}>
+              {status.tone === "loading" ? <RefreshCw size={15} className="dl-spin" /> : status.tone === "error" ? <AlertTriangle size={15} /> : <Check size={15} />}
+              <span style={{ flex: 1 }}>{status.msg}</span>
+              {status.tone === "error" && status.retry && <button onClick={status.retry} aria-label="Retry last action" style={{ display: "inline-flex", alignItems: "center", gap: 6, border: "1px solid #991b1b", background: "#fff", color: "#991b1b", borderRadius: 999, padding: "6px 13px", fontWeight: 800, fontSize: 12.5, cursor: "pointer" }}><RefreshCw size={13} /> Retry</button>}
+              <button onClick={() => setStatus(null)} aria-label="Dismiss" style={{ border: 0, background: "transparent", color: "#a3a3a3", cursor: "pointer", fontWeight: 800 }}>×</button>
+            </div>
+          )}
+
+          {active === "registration" && (
+            <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+              <input value={regUrl} onChange={(e) => setRegUrl(e.target.value)} placeholder="Paste registry link — https://…" aria-label="Registry link" style={{ flex: 1, minWidth: 220, border: "1px solid #e5e5e5", borderRadius: 999, padding: "11px 16px", fontSize: 14, background: "#fff" }} />
+              <button onClick={() => void buildRegistration()} aria-label="Build steps from link" style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "11px 20px", fontWeight: 800, fontSize: 14, cursor: "pointer" }}>Build steps from link</button>
+            </div>
+          )}
+
+          <div className="dl-in" style={{ display: "flex", justifyContent: "flex-end", margin: "16px 2px 8px" }}>
+            <button onClick={() => setShowDone(!showDone)} aria-label="Toggle activity log" style={{ border: 0, background: "transparent", fontSize: 13, fontWeight: 750, color: "#171717", cursor: "pointer" }}>
+              <Check size={14} style={{ verticalAlign: "-2px" }} /> Done · {done.length} {showDone ? "▾" : "▸"}
+            </button>
+          </div>
+          {showDone && (
+            <div style={{ background: "#171717", color: "#fafafa", borderRadius: 16, padding: "13px 17px", marginBottom: 12 }}>
+              {done.length === 0 ? <span style={{ fontSize: 13.5, opacity: .7 }}>Nothing yet — items appear here only after the result is on screen.</span> :
+                done.map((d) => <div key={d.id} style={{ display: "flex", justifyContent: "space-between", fontSize: 13.5, padding: "3px 0" }}><span>✓ {d.text}</span><span style={{ opacity: .5 }}>{d.time}</span></div>)}
+            </div>
+          )}
+
+          {uploads.length > 0 && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+              {uploads.map((u, i) => (
+                <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: 8, background: "#fff", border: "1px solid #e5e5e5", borderRadius: 999, padding: "5px 12px 5px 6px", fontSize: 12.5, fontWeight: 650 }}>
+                  {u.preview ? <img src={u.preview} alt={u.name} style={{ width: 26, height: 26, borderRadius: "50%", objectFit: "cover" }} /> : null}{u.name}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {logoPreview && (
+            <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "14px 18px", marginBottom: 14, display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
+              <div><div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".08em", color: "#737373" }}>BEFORE</div><img src={logoPreview.before} alt="Logo before background removal" style={{ width: 84, height: 84, objectFit: "contain", border: "1px solid #e5e5e5", borderRadius: 12, marginTop: 6 }} /></div>
+              <div><div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".08em", color: "#737373" }}>AFTER — TRANSPARENT</div><img src={logoPreview.after} alt="Transparent logo" style={{ width: 84, height: 84, objectFit: "contain", border: "1px solid #e5e5e5", borderRadius: 12, marginTop: 6, background: "repeating-conic-gradient(#f0f0f0 0% 25%, #fff 0% 50%) 0 0/16px 16px" }} /></div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button onClick={() => { if (profile) { const restored = { ...profile, logo: prevLogoRef.current }; prevLogoRef.current = undefined; saveProfile(restored); setLogoPreview(null); setStatus({ tone: "success", msg: "Previous logo restored." }); } }} aria-label="Undo logo change" style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "8px 15px", fontWeight: 750, fontSize: 13, cursor: "pointer" }}>Undo</button>
+                <button onClick={() => setLogoPreview(null)} aria-label="Dismiss logo preview" style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "8px 15px", fontWeight: 750, fontSize: 13, cursor: "pointer" }}>Keep it</button>
+              </div>
+            </div>
+          )}
+
+          {active === "ads" && (
+            <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "16px 18px", marginBottom: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+                <b style={{ fontSize: 15 }}>Product Library</b>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <select aria-label="Ad format" value={adFormat} onChange={(e) => setAdFormat(e.target.value)} style={{ border: "1px solid #e5e5e5", borderRadius: 999, padding: "8px 12px", fontSize: 13, fontWeight: 700, background: "#fff" }}>
+                    <option value="square">Post 1080×1080</option><option value="story">Story 1080×1920</option><option value="banner">Banner 1200×628</option>
+                  </select>
+                  <label style={{ border: "1px solid #171717", background: "#171717", color: "#fff", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Add photos<input type="file" accept="image/*" multiple aria-label="Add product photos" style={{ display: "none" }} onChange={(e) => { const fs = [...(e.target.files || [])]; fs.forEach((f) => { const r = new FileReader(); r.onload = () => { const photo = String(r.result); setProducts((xs) => { const next = [...xs, { id: String(Date.now()) + Math.random(), name: f.name.replace(/\.[^.]+$/, "").replace(/[-_]/g, " "), price: "", photo, use: true }]; if (photo.length < 1_500_000) store.set("errand-products", next); return next; }); }; r.readAsDataURL(f); }); e.target.value = ""; }} /></label>
+                  <label style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 750, cursor: "pointer" }}>Take photo<input type="file" accept="image/*" capture="environment" aria-label="Take product photo" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; if (!f) return; const r = new FileReader(); r.onload = () => { const photo = String(r.result); setProducts((xs) => [...xs, { id: String(Date.now()), name: "New product", price: "", photo, use: true }]); }; r.readAsDataURL(f); e.target.value = ""; }} /></label>
+                </div>
+              </div>
+              <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/")).forEach((f) => { const r = new FileReader(); r.onload = () => setProducts((xs) => [...xs, { id: String(Date.now()) + Math.random(), name: f.name.replace(/\.[^.]+$/, ""), price: "", photo: String(r.result), use: true }]); r.readAsDataURL(f); }); }} style={{ border: "1.5px dashed #d4d4d4", borderRadius: 14, padding: products.length ? 10 : "18px 14px", marginTop: 12, textAlign: "center", color: "#737373", fontSize: 13 }}>
+                {products.length === 0 ? "Drop product photos here, or use Add photos / Take photo above. Tick a product to use it as the reference in your next ads." : (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, textAlign: "left" }}>
+                    {products.map((pr) => (
+                      <div key={pr.id} style={{ border: "1px solid #e5e5e5", borderRadius: 14, padding: 10 }}>
+                        <img src={pr.photo} alt={pr.name} style={{ width: "100%", height: 110, objectFit: "cover", borderRadius: 10 }} />
+                        <input aria-label="Product name" value={pr.name} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, name: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", marginTop: 8, border: "1px solid #e5e5e5", borderRadius: 9, padding: "7px 10px", fontSize: 13, fontWeight: 700 }} />
+                        <input aria-label="Product price" placeholder="Price e.g. R65" value={pr.price} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, price: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", marginTop: 6, border: "1px solid #e5e5e5", borderRadius: 9, padding: "7px 10px", fontSize: 13 }} />
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+                          <label style={{ fontSize: 12.5, fontWeight: 700, display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={pr.use} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, use: e.target.checked } : x))} /> Use in ads</label>
+                          <button aria-label={`Remove ${pr.name}`} onClick={() => { setProducts((xs) => { const next = xs.filter((x) => x.id !== pr.id); store.set("errand-products", next); return next; }); }} style={{ border: 0, background: "transparent", color: "#991b1b", fontWeight: 800, cursor: "pointer", fontSize: 12.5 }}>Remove</button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button onClick={() => { const next = products; if (next.some((x) => x.photo.length >= 1_500_000)) { setStatus({ tone: "error", msg: "A photo is too large to save in this browser — it will still work this session. Remove large photos to keep the library saved." }); } else { store.set("errand-products", next); setStatus({ tone: "success", msg: "Product Library saved." }); } }} aria-label="Save product library" style={{ marginTop: 10, border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "8px 15px", fontWeight: 750, fontSize: 13, cursor: "pointer" }}>Save library</button>
+
+              <div style={{ borderTop: "1px solid #f0f0f0", marginTop: 16, paddingTop: 14 }}>
+                <label style={{ display: "flex", gap: 9, alignItems: "center", fontWeight: 800, fontSize: 14 }}><input type="checkbox" checked={weekly.enabled} onChange={async (e) => { const w = { ...weekly, enabled: e.target.checked }; setWeekly(w); store.set("errand-weekly", w); await fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(w) }).catch(() => {}); setStatus({ tone: "success", msg: w.enabled ? `Weekly ads on — every ${w.day} at ${w.time}. They land in the Ads Inbox; nothing posts itself.` : "Weekly ads off." }); }} /> New ads every week</label>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
+                  <select aria-label="Weekly ads day" value={weekly.day} onChange={(e) => { const w = { ...weekly, day: e.target.value }; setWeekly(w); store.set("errand-weekly", w); void fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(w) }).catch(() => {}); }} style={{ border: "1px solid #e5e5e5", borderRadius: 999, padding: "8px 12px", fontSize: 13, fontWeight: 700, background: "#fff" }}>{["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"].map((d) => <option key={d}>{d}</option>)}</select>
+                  <input type="time" aria-label="Weekly ads time" value={weekly.time} onChange={(e) => { const w = { ...weekly, time: e.target.value }; setWeekly(w); store.set("errand-weekly", w); }} style={{ border: "1px solid #e5e5e5", borderRadius: 999, padding: "8px 12px", fontSize: 13, fontWeight: 700 }} />
+                  <button onClick={() => window.dispatchEvent(new CustomEvent("errand-action", { detail: { id: "run-weekly-now" } }))} aria-label="Run weekly ads now" style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "9px 16px", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Run now</button>
+                </div>
+                {inboxAds.length > 0 && (
+                  <div style={{ marginTop: 14 }}>
+                    <b style={{ fontSize: 14 }}>Ads Inbox — New</b>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 12, marginTop: 10 }}>
+                      {inboxAds.map((ad, i) => (
+                        <div key={i} style={{ border: "1px solid #e5e5e5", borderRadius: 14, overflow: "hidden" }}>
+                          <img src={ad.img} alt={ad.headline} style={{ width: "100%", height: 170, objectFit: "cover", display: "block" }} />
+                          <div style={{ padding: "10px 12px" }}>
+                            <b style={{ fontSize: 13 }}>{ad.headline}</b>
+                            <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+                              <button aria-label={`Approve ad ${i + 1}`} onClick={() => { const approved = [ad, ...generatedAds]; setGeneratedAds(approved); store.set(store.keys.ads, approved); const rest = inboxAds.filter((_, j) => j !== i); setInboxAds(rest); store.set("errand-ads-inbox", rest); notify(`Approved: ${ad.headline}`); }} style={{ border: "1px solid #171717", background: "#171717", color: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 750, cursor: "pointer" }}>Approve</button>
+                              <button aria-label={`Delete inbox ad ${i + 1}`} onClick={() => { const rest = inboxAds.filter((_, j) => j !== i); setInboxAds(rest); store.set("errand-ads-inbox", rest); setStatus({ tone: "success", msg: "Inbox ad deleted." }); }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Delete</button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {pendingLines.length > 0 && (
+            <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "16px 18px", marginBottom: 14 }}>
+              <b style={{ fontSize: 15 }}>Read from your upload — confirm before posting</b>
+              <div style={{ overflowX: "auto", marginTop: 10 }}>
+                <table style={{ borderCollapse: "collapse", fontSize: 13, width: "100%" }}>
+                  <thead><tr>{["Date", "Description", "Category", "Direction", "Amount", "Conf"].map((h) => <th key={h} style={{ textAlign: "left", padding: "6px 8px", borderBottom: "1px solid #e5e5e5", color: "#737373" }}>{h}</th>)}</tr></thead>
+                  <tbody>{pendingLines.map((l, i) => <tr key={i}>{[l.date, l.desc, l.category, l.dir, `${profile.currency}${l.amount}`, `${l.conf}%`].map((c, j) => <td key={j} style={{ padding: "6px 8px", borderBottom: "1px solid #f5f5f5" }}>{c}</td>)}</tr>)}</tbody>
+                </table>
+              </div>
+              <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                <button onClick={confirmPending} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "10px 20px", fontWeight: 800, fontSize: 13.5, cursor: "pointer" }}>Confirm — post to ledger</button>
+                <button onClick={() => setPendingLines([])} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "10px 18px", fontWeight: 700, fontSize: 13.5, cursor: "pointer" }}>Discard</button>
+              </div>
+            </div>
+          )}
+
+          <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 26, padding: "28px 28px 32px", boxShadow: "0 20px 50px rgba(0,0,0,.06)", minHeight: 420 }}>
+            <Renderer response={program || null} library={library} isStreaming={streaming}
+              onAction={(e) => { const p = (e as unknown as { params?: { text?: string } }).params; if (p?.text) notify(p.text); }} />
+            {streaming && <div style={{ marginTop: 14, fontSize: 12.5, color: "#737373", fontWeight: 700 }}>● agent working — screen building…</div>}
+          </div>
+
+          {generatedAds.length > 0 && (
+            <div style={{ marginTop: 18 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                <b style={{ fontSize: 16 }}>AI ads — history</b>
+                <button onClick={() => window.dispatchEvent(new CustomEvent("errand-action", { detail: { id: "generate-ads" } }))} aria-label="Regenerate ads" style={{ border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "8px 15px", fontWeight: 750, fontSize: 13, cursor: "pointer" }}>Regenerate</button>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 14 }}>
+                {generatedAds.map((ad, i) => (
+                  <div key={i} style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, overflow: "hidden" }}>
+                    <img src={ad.img} alt={ad.headline} style={{ width: "100%", height: 220, objectFit: "cover", display: "block" }} />
+                    <div style={{ padding: "13px 15px" }}>
+                      <input aria-label={`Headline for ad ${i + 1}`} value={ad.headline} onChange={(e) => setGeneratedAds((xs) => xs.map((x, j) => j === i ? { ...x, headline: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontWeight: 750, fontSize: 14 }} />
+                      <textarea aria-label={`Caption for ad ${i + 1}`} value={ad.caption} rows={3} onChange={(e) => setGeneratedAds((xs) => xs.map((x, j) => j === i ? { ...x, caption: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 13, marginTop: 8, fontFamily: "inherit" }} />
+                      <textarea aria-label={`Image prompt for ad ${i + 1}`} defaultValue={ad.prompt || ""} key={ad.prompt || ""} rows={3} id={`ad-prompt-${i}`} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 12, marginTop: 8, fontFamily: "inherit" }} />
+                      <div style={{ display: "flex", gap: 7, marginTop: 9, flexWrap: "wrap" }}>
+                        <button onClick={() => { const el = document.getElementById(`ad-prompt-${i}`) as HTMLTextAreaElement | null; window.dispatchEvent(new CustomEvent("errand-action", { detail: { id: "regenerate-ad", fields: { index: String(i), prompt: el?.value || ad.prompt || "" } } })); }} aria-label={`Regenerate ad ${i + 1} from prompt`} style={{ border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 750, cursor: "pointer" }}>Regenerate from my prompt</button>
+                        <button onClick={() => { const el = document.getElementById(`ad-prompt-${i}`) as HTMLTextAreaElement | null; if (el) el.value = ad.suggestedPrompt || ""; setStatus({ tone: "success", msg: "Prompt reset to the suggested version — hit Regenerate to use it." }); }} aria-label={`Reset prompt for ad ${i + 1}`} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Reset to suggested</button>
+                      </div>
+                      <div style={{ display: "flex", gap: 7, marginTop: 9, flexWrap: "wrap" }}>
+                        <a href={ad.img} download={`errand-ad-${i + 1}.png`} style={{ border: "1px solid #171717", background: "#171717", color: "#fff", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 750, textDecoration: "none" }}>Download PNG</a>
+                        <button onClick={async () => { try { await navigator.clipboard.writeText(`${ad.headline}\n\n${ad.caption}`); notify(`Caption copied: ${ad.headline}`); setStatus({ tone: "success", msg: `Caption copied for "${ad.headline}".` }); } catch { setStatus({ tone: "error", msg: "Clipboard blocked by the browser — select the caption text and copy manually." }); } }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Copy full caption</button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <button onClick={() => { store.set(store.keys.ads, generatedAds); setStatus({ tone: "success", msg: "Edited ads saved to history." }); }} style={{ marginTop: 10, border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "8px 16px", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Save edits</button>
+            </div>
+          )}
+
+        </main>
+      </div>
+      <style>{`.dl-spin{animation:dlspin 1s linear infinite}@keyframes dlspin{to{transform:rotate(360deg)}}`}</style>
+    </div>
+  );
+}
