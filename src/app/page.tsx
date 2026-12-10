@@ -8,7 +8,7 @@ import {
   Package, CalendarDays, Sparkles, ArrowRight, Check, AlertTriangle, RefreshCw, Link2, Unlink,
 } from "lucide-react";
 import { library } from "@/lib/errand-library";
-import { programFor, ledgerCSV, DEMO_PROFILE, SEED_LEDGER, monthLabel, type BusinessProfile, type LedgerLine, type AgentId, type ProgramOpts } from "@/lib/programs";
+import { programFor, ledgerCSV, DEMO_PROFILE, SEED_LEDGER, DEMO_STOCK, monthLabel, type BusinessProfile, type LedgerLine, type AgentId, type ProgramOpts } from "@/lib/programs";
 import { parseBankCSV, parseICS, parseEmails, type ImportedData } from "@/lib/importers";
 import { downloadStatement, downloadFilledForm, downloadPurchaseOrder } from "@/lib/pdf";
 import { store } from "@/lib/store";
@@ -158,7 +158,7 @@ export default function Page() {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 25000);
     try {
-      const res = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ prompt, profile: p, context: { txns: impx.txns, events: impx.events, emails: impx.emails, stock: [], neuronsLeft } }) });
+      const res = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ prompt, profile: p, context: { txns: impx.txns, events: impx.events, emails: impx.emails, stock: DEMO_STOCK, neuronsLeft } }) });
       clearTimeout(timer);
       if (!res.ok || !res.body) throw new Error(`Agent endpoint ${res.status}`);
       const m = res.headers.get("x-errand-mode") || ""; setMode(m);
