@@ -1,153 +1,64 @@
-This is an [OpenUI](https://openui.com) Cloud project bootstrapped with [`openui-cli`](https://openui.com/docs/chat/quick-start).
+# Errand — your business, handled
 
-## OpenUI: guide for coding agents
+One business profile feeds a team of agents (books, financials, stock, calendar, ads, permits, registration) that render whole working screens for a small business — books that balance from the ledger rows on screen, ads with your real product photo composited by a design engine, and forms filled from your profile.
 
-This project is built with [OpenUI](https://www.openui.com). Before changing it, read [AGENTS.md](AGENTS.md), the OpenUI guide for coding agents.
+**Live demo:** https://errand-mauve.vercel.app/
 
-## Setup
+![A generated Errand ad: real product cutout, logo, headline, price badge and contact footer](public/demo/ad-1.png)
 
-The CLI writes `.env` for you. If you cloned the generated project elsewhere,
-run `pnpm generate:apiKey` to mint `THESYS_API_KEY`, then add `DEMO_USER_ID`
-and `APP_ID`. All backends use `THESYS_API_KEY`; no `OPENAI_API_KEY` is needed.
+## Demo in 60 seconds
 
-## Getting Started
+1. **Use demo business** (Golden Crust Bakes) on the start screen.
+2. **Overview** — net, review lines and low stock are computed live from your data.
+3. Ask the command bar: **“What did I make last month?”** — a November earnings card (sales, costs, net, top lines) streams into the thread, computed from the ledger.
+4. **Books → Accept** a review line — totals and Overview counts update immediately.
+5. **Ad agent → Generate 4 ads** — one AI scene (4-step flux, ≤768px) plus sharp crop/compose variations; when free credits are used up, saved designs show instead.
+6. **Permits → Download PDF** — the vendor-permit form, filled from your profile (signature left blank for you).
 
-Install dependencies, then run the development server:
+## What OpenUI renders (generative UI)
 
-Use Node.js 24 for the Vercel Eve scaffold.
+The model streams an OpenUI program; the host renders it with a custom component library (`src/lib/errand-library.tsx`, spec generated to `src/generated/spec.json`):
 
-```bash
-pnpm install
-pnpm dev
-```
+- **Layout:** `Stack` (screen root), `Section`, `Grid`
+- **Numbers:** `Stat`, `StatementLine`, `LedgerRow`, `BarChart` (proportional, R-axis ticks), `BudgetSlider` (drag-to-edit budget lines)
+- **Reviews & forms:** `ReviewCard`, `ProfileCard`, `FieldRow`, `MissingInfoForm`, `ComplianceItem`
+- **Stock & calendar:** `StockAlert`, `CalendarDay`, `StepItem`
+- **Brand & ads:** `LogoPicker` (SVG templates + AI options), `AdCard`, `DocumentUpload`
+- **Actions:** `ActionButton`, `Note` verdicts
 
-For an npm project, use `npm install` and `npm run dev` instead.
+Screens render instantly from a local deterministic program, then the live agent refreshes them in the background (12s cap). Numbers always come from local data — the model writes words only. Screen specs and photos cache in IndexedDB, keyed by a hash of the underlying data, so edits invalidate dependent screens at once.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## How ads work
 
-You can start editing the page by modifying `src/app/api/chat/route.ts` and improving your agent
-by adding system prompts or tools. A LangGraph scaffold puts the implementation in
-`src/agent.ts` instead.
+Real-product mode generates only a blank background scene (flux-1-schnell, 4 steps, once per request), composites your background-removed product cutout with sharp, then lays out headline/logo/price/footer with a design engine: calmest-region placement, WCAG contrast with scrim fallback, collision checks, and a 0–100 design score (re-layout if under 80). Variations are crops, copy and layouts of the one scene — never four model calls. Identical prompts are served from a prompt-hash cache. Text is rendered as font paths (embedded Montserrat/DejaVu), so headlines are never model-drawn gibberish.
 
-## Intelligent UI answers
+## Tech stack
 
-`src/lib/library.ts` re-exports `library` and `promptOptions` from
-`@openuidev/intelligent-ui-library` (pinned to `0.0.2`). Answers start with `Col` and
-use components such as `Title`, `Text`, `Table`, `Chart` and `Form`.
+- Next.js 16 + React 19, OpenUI (`@openuidev/react-lang`, intelligent-ui-library), Vercel AI SDK
+- Model: OpenUI Gateway (`google/gemini-4-hydrogen-free` default)
+- Images: Cloudflare Workers AI (flux-1-schnell scenes/logos, flux-2-klein-4b restyle)
+- PDF: pdf-lib · Background removal: browser-local (@imgly) · Storage cache: IndexedDB + optional Supabase Storage mirrors
 
-`pnpm generate` runs `openui generate src/lib/library.ts --spec --out src/generated/spec.json`.
-It runs automatically before `pnpm dev`. After changing the library or prompt options,
-run it before `pnpm build` too. The checked-in spec supplies the library and prompt
-options separately to `generateSystemPrompt({ cloud: true, library, promptOptions })` in every backend.
-To add rules, extend the exported `promptOptions` and spread the library's
-`additionalRules`; keep its default `examples`.
+## Free tiers used
 
-The chat still uses `AgentInterface`, adapters, theming and styles from
-`@openuidev/react-ui`. The new library's `ThemeProvider` wraps the chat and receives
-the same `mode`, so answers follow both the system preference and the footer's
-light/dark toggle. Previously saved answers using old component names cannot render
-with this library; start a new chat.
+- **OpenUI Gateway** free models for the agent.
+- **Cloudflare Workers AI** free daily neuron allocation (10,000/day) — counted per day in `/api/health` as `cloudflareNeuronsToday` / `neuronsLeftToday`, shown in the app as “AI images left today: N”. When used up, saved/demo designs show and new ones unlock at 02:00 SAST.
+- **Vercel** hosting · **Supabase** optional (app runs offline-first without it).
 
-## Deploy
-
-From the project directory, deploy a preview with the pinned OpenUI CLI:
+## Local setup
 
 ```bash
-pnpm run deploy
-pnpm run deploy -- --prod
+npm install
+cp .env.example .env.local   # fill in THESYS_API_KEY (npm run generate:apiKey), CF_ACCOUNT_ID, CF_API_TOKEN
+npm run dev                  # runs `openui generate` first (predev), opens http://localhost:3000
 ```
 
-When the project uses npm, replace `pnpm run` with `npm run` in both commands. The command deploys
-to Vercel. Allowlisted keys from `.env` / `.env.local` (including `THESYS_API_KEY`) are
-passed to that deployment unless you use `--skip-env`. Persist them on the Vercel project for later
-deploys.
+Node 24. After editing `src/lib/errand-library.tsx`, run `npm run generate` to refresh `src/generated/spec.json` before building. Health check: `GET /api/health` → `{ ok, model, cloudflareNeuronsToday, supabase, lastChat, … }`.
 
-## Framework deployments
+## Environment variables
 
-The Vercel AI SDK scaffold is a standard Next.js app: `streamText()` owns the
-agent loop and UIMessage stream, so the whole project can be deployed to Vercel.
+See [`.env.example`](.env.example): `THESYS_API_KEY`, `THESYS_MODEL`, `CF_ACCOUNT_ID`, `CF_API_TOKEN`, `IMAGE_PROVIDER`, optional `SUPABASE_*`, `DEMO_USER_ID`, `APP_ID`. No secrets are committed.
 
-LangGraph is the default backend. LangGraph and Vercel AI SDK use OpenUI Cloud
-Chat Completions and execute application tools inside the framework. These
-starters do not attach Responses-only provider tools.
+## Licence
 
-## Tools
-
-- `get_weather`: current weather from Open-Meteo, the example to copy for your own tools. Every
-  backend ships it.
-- `web_search` and `image_search`: web and image search through the
-  [OpenUI Gateway Search API](https://www.openui.com/docs/gateway/api/web-search), from
-  `openui.search.tools()` in `@openuidev/server`. The LangGraph and Vercel AI SDK backends ship
-  them. Searches use credits, also with BYOK.
-
-`src/lib/tools/` holds `get_weather`'s code; the LangGraph agent, the Vercel AI SDK route and the
-Eve `agent/tools/` folder wrap it.
-
-## Conversation storage
-
-The browser creates and reads conversations through `useOpenuiCloudStorage()`
-with a short-lived token from `/api/frontend-token`. The chat route checks the
-thread is this user's, then loads its earlier turns with
-`openui.langgraph.conversations.items.list` from `@openuidev/server`: only the
-browser's last message, the new question, is used. The LangGraph `afterAgent`
-middleware saves the complete new turn with `items.create` once after a
-successful run: user message, assistant messages, tool calls, and tool results.
-Persistence finishes before the stream ends; failed or stopped runs are not
-persisted.
-
-The model route sends the loaded history to stateless Chat Completions. The
-browser storage adapter does not write messages, so turns are not saved twice.
-Vercel AI SDK and Eve use their own generation paths; this LangGraph persistence
-hook does not apply to those overlays.
-
-Add a LangGraph checkpointer only for graph-specific durable state, interrupts,
-or resumable runs.
-
-## Switching Models
-
-Use the model switcher in the chat header to choose a model for new messages. The starter keeps a
-hardcoded model list in `src/lib/models.tsx`, a curated subset of the
-[OpenUI Gateway models page](https://www.openui.com/cloud/gateway/models), and sends the selected
-`provider/model` id to `/api/chat`, which validates it against the same list. The list starts with
-the free Gemini models (marked with a `Free` badge; Gemini 4 Hydrogen is the default), followed by OpenAI, Anthropic, and Google
-models. Edit the list to add or remove models.
-
-The built-in model ids are available on [models.dev's OpenRouter provider
-list](https://models.dev/providers/openrouter/).
-
-## SDK packages
-
-- `@openuidev/lang-core` — `generateSystemPrompt({ cloud: true })` used by the
-  `/api/chat` route.
-- `@openuidev/intelligent-ui-library` — the answer components, prompt options and answer theme.
-- `@openuidev/react-ui` — the chat UI runtime
-  (`AgentInterface`, `fetchLLM`, `ModelSwitcher`, storage/stream contracts).
-
-A devtools widget is available automatically in development.
-
-## Learn More
-
-To learn more about OpenUI, take a look at the following resources:
-
-- [OpenUI Documentation](https://openui.com/docs) - learn about OpenUI features and API.
-- [OpenUI GitHub repository](https://github.com/thesysdev/openui) - your feedback and contributions are welcome!
-
-## Errand (Burn The Chat — Application track)
-Live: https://errand-mauve.vercel.app · Local: `npm run dev` (port 3111 in dev)
-
-Demo-ready now: onboarding profile (all fields) + logo picker (4 generated marks, brand colour drives PDFs/ads);
-Books agent (seeded Golden Crust ledger, review cards with accept/recategorise, slip upload, real CSV export,
-real bank-CSV + .ics imports from the sidebar); Financials (income statement from ledger, trend chart,
-budget sliders, branded PDF via pdf-lib); Ad agent (4 variations, copy caption); Compliance (permit checklist,
-missing-info pop-up form that saves back to profile, filled-form preview with signature left blank,
-filled PDF download via pdf-lib); Registration co-pilot steps; Stock reorder steppers + draft orders;
-Calendar week. Profile persists in localStorage; `/api/chat` uses OpenUI Gateway when THESYS_API_KEY is set,
-else deterministic agent programs.
-
-Needs keys to go fully live: Supabase (auth/Postgres/storage — same profile shape), Gemini (logo/ad image
-generation + slip/statement vision OCR), Google OAuth (calendar sync). Slips currently upload + file, with
-seeded extraction lines for the demo; vision plugs into DocumentUpload -> LedgerRow.
-
-## Production env (Vercel, server-only)
-THESYS_API_KEY (live OpenUI Gateway agent; without it the built-in demo agent streams), GEMINI_API_KEY + GEMINI_VISION_MODEL (slip/statement reading only), CF_ACCOUNT_ID + CF_API_TOKEN (Workers AI image generation — logos flux-1-schnell, ads flux-2-klein-4b; IMAGE_PROVIDER=pollinations switches backup), SUPABASE_URL + SUPABASE_ANON_KEY + SUPABASE_SERVICE_ROLE_KEY (profiles/neuron_usage/storage bucket `errand`), GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (Calendar/Gmail; redirect URI = <site>/api/google/callback, enable Calendar + Gmail APIs, add test users).
-/api/health reports which are missing; the app banner mirrors it. Supabase tables expected: profiles(data jsonb), neuron_usage(day pk, neurons). Until Supabase is configured, state persists refresh-safe in localStorage.
+MIT — see [LICENSE](LICENSE).
