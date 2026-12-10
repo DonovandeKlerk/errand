@@ -164,17 +164,12 @@ function adsProgram(p: BusinessProfile, batch = 0, productName?: string, neurons
   const H = heads[batch % heads.length];
   const neuronLine = neuronsLeft == null ? "Image credits (Cloudflare) not configured — SVG ads still download." : `${neuronsLeft} ad images left today (Cloudflare free tier resets 00:00 UTC).`;
   return [
-    `root = Stack("Ad agent", "Your product photo + logo + brand = four ready variations. Edit the words, copy, post.", [hero, nline, upload, genrow, gallery, verdict])`,
+    `root = Stack("Ad agent", "Your real product photos + logo + brand = four ready variations. Pick photos in Product Library, generate, then click any ad to enlarge or Edit it.", [hero, nline, upload, genrow, verdict])`,
     `hero = Stat("Saturday market", "2 days away", "Post today and the stall sells out by 11am — last week did")`,
     `nline = Note(${q(neuronLine)})`,
     `upload = Section("Your product", [up])`,
     `up = DocumentUpload("Drop a product photo", "A croissant on a board is perfect — we use it as the hero")`,
     `genrow = ActionButton("Generate 4 ads with AI", "generate-ads", true)`,
-    `gallery = Grid([ad1, ad2, ad3, ad4])`,
-    `ad1 = AdCard(${q(H[0])}, "Sourdough croissants, baked Friday night. Find ${p.name} at stall 4.", "square", ${q(productName || "croissant")}, 0)`,
-    `ad2 = AdCard(${q(H[1])}, "Mini cakes for the weekend — pre-order by Friday noon.", "story", "cake", 1)`,
-    `ad3 = AdCard(${q(H[2])}, "Wednesdays were never this good. Limited batch of 20.", "square", "sandwich", 2)`,
-    `ad4 = AdCard(${q(H[3])}, "This Saturday from 8am. Follow the smell of butter.", "banner", "croissant", 3)`,
     `verdict = Note("Verdict: pick one, copy the caption, post it. The logo and colours are already ${p.name}'s.")`,
   ].join("\n");
 }

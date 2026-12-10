@@ -1,4 +1,4 @@
-import { generateImage, compositeAd, ImageConfigError, ImageLimitError, MODELS, uploadToStorage, neuronsLeftToday } from "@/lib/images";
+import { generateImage, compositeAd, compositeProduct, makeLogoTransparent, cornersTransparent, ImageConfigError, ImageLimitError, MODELS, uploadToStorage, neuronsLeftToday, type GenLog, type FooterField } from "@/lib/images";
 export const runtime = "nodejs";
 export const maxDuration = 120;
 const SIZES: Record<string, { w: number; h: number; label: string }> = {
@@ -12,30 +12,67 @@ const CAPTION_TEMPLATES = [
   (h: string, b: string, o: string) => `One for the weekend: ${h}\n\n${o ? o + " " : ""}Small batches, real ingredients, no shortcuts.\n\n${b}\n\n#marketstall #freshdaily #buylocal`,
   (h: string, b: string, o: string) => `${h}\n\n${o ? o + " " : ""}This week's favourite is already on the counter. Come say hi at the stall.\n\n${b}\n\n#stall4 #bakedfresh #localbaker`,
 ];
+type ProductIn = { name?: string; price?: string; cutout?: string; photo?: string };
 export async function POST(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as { product?: string; business?: string; headline?: string; goal?: string; format?: string; offer?: string; brandColors?: string[]; productImage?: string; productImages?: string[]; logoImage?: string; contactLine?: string; promptOverride?: string; count?: number; variantSeed?: number };
-  const { product, business, headline, goal = "promo", format = "square", offer = "", brandColors = [], logoImage, contactLine = "", promptOverride, count = 4, variantSeed = 0 } = body;
+  const body = (await req.json().catch(() => ({}))) as {
+    product?: string; business?: string; headline?: string; goal?: string; format?: string; offer?: string; brandColors?: string[];
+    productImage?: string; productImages?: string[]; products?: ProductIn[]; logoImage?: string; contactLine?: string;
+    footerFields?: FooterField[]; brandColor?: string; promptOverride?: string; count?: number; variantSeed?: number;
+    mode?: string; recompositeOnly?: boolean; baseImage?: string;
+  };
+  const { business, headline, goal = "promo", format = "square", offer = "", brandColors = [], logoImage, contactLine = "", promptOverride, count = 4, variantSeed = 0 } = body;
+  const mode = body.mode === "restyle" ? "restyle" : "real";
   const size = SIZES[format] || SIZES.square;
-  const refs = [body.productImage, ...(body.productImages || [])].filter((x): x is string => !!x && x.startsWith("data:"));
-  const heads = headline ? Array.from({ length: count }, () => headline) : Array.from({ length: count }, (_, i) => [`Fresh from ${business || "our kitchen"}`, `This weekend only`, `${product || "Our favourite"} — made fresh`, `Market day favourite`][(i + variantSeed) % 4]);
-  const variants = ["bright natural light, market stall setting", "clean minimal studio background", "close-up hero shot, shallow depth of field", "lifestyle shot, hands serving"];
-  const prompts = heads.map((h, i) => promptOverride || `advertising product photo (${size.label}) for a ${goal} campaign featuring ${product || "our product"}${offer ? `, offer: ${offer}` : ""}. Brand colours: ${brandColors.join(", ") || "monochrome"}. Keep the product exactly as in the reference photo. ${variants[(i + variantSeed) % 4]}. Absolutely no text, letters, words, numbers, signs, labels, logos or writing anywhere in the image, plain unmarked crates and stalls only, no watermark — text and logo are added afterwards.`);
+  const footerH = Math.round(size.h * 0.12);
+  const products: ProductIn[] = (body.products || []).filter((p) => p?.cutout || p?.photo);
+  const legacyImg = body.productImage || body.productImages?.[0];
+  if (!products.length && legacyImg) products.push({ name: body.product, cutout: legacyImg, photo: legacyImg });
+  const heads = headline ? Array.from({ length: count }, () => headline) : Array.from({ length: count }, (_, i) => [`Fresh from ${business || "our kitchen"}`, `This weekend only`, `${body.product || "Our favourite"} — made fresh`, `Market day favourite`][(i + variantSeed) % 4]);
+  const variants = ["bright natural light, market stall setting, wooden table in the foreground, soft morning light", "clean minimal studio background, plain surface, soft shadow", "close-up scene, shallow depth of field, rustic wooden table", "lifestyle scene, hands and market atmosphere, wooden table"];
+  const genLog: GenLog[] = [];
+  const brandColor = body.brandColor || brandColors[0] || "#171717";
   try {
-    // Generate in parallel so a 4-ad batch lands in roughly one image's time, not four.
-    const images = await Promise.all(heads.map(async (h, i) => {
-      const raw = await generateImage(prompts[i], { model: MODELS.ad, width: size.w, height: size.h, refImages: refs });
-      const done = await compositeAd(raw, { headline: h, logoDataUrl: logoImage, width: size.w, height: size.h, footer: contactLine });
+    // Save-text-only path: re-composite a clean base (no model call, instant).
+    if (body.recompositeOnly && body.baseImage) {
+      const p0 = products[0];
+      const images = [await compositeAd(body.baseImage, { headline: heads[0], logoDataUrl: logoImage, width: size.w, height: size.h, footerFields: body.footerFields, footer: contactLine, price: p0?.price, brandColor })];
+      return Response.json({ images, cleanImages: [body.baseImage], headlines: heads.slice(0, 1), captions: [CAPTION_TEMPLATES[variantSeed % 4](heads[0], business || "", offer)], prompts: [promptOverride || "recomposite only — no model call"], genLog: [{ model: "none", mode: "recomposite", fields: [], status: 200, ms: 0 }], productNames: [p0?.name || ""], modes: [mode], neuronsLeft: neuronsLeftToday(), provider: process.env.IMAGE_PROVIDER || "cloudflare" });
+    }
+    const jobs = heads.map(async (h, i) => {
+      const prod = products.length ? products[i % products.length] : undefined;
+      const prodImg = prod?.cutout || prod?.photo;
+      let clean: string; let prompt: string;
+      if (mode === "restyle" && prodImg) {
+        // Mode B: klein-4b multipart, input_image_0 = this variation's product (resized <512px server-side).
+        prompt = promptOverride || `Place the exact product from image 0 — same shape, colour, texture and details — ${variants[i % variants.length]}. Advertising product photo (${size.label}) for a ${goal} campaign. Absolutely no text, letters, signs, labels or watermark anywhere.`;
+        const raw = await generateImage(prompt, { model: MODELS.ad, mode: "restyle", width: size.w, height: size.h, refImages: [prodImg], onLog: (l) => genLog.push(l) });
+        clean = raw;
+      } else if (mode === "real" && prodImg) {
+        // Mode A: background scene ONLY (no product, no text), then composite the real cutout on top.
+        prompt = promptOverride || `Empty rustic market stall scene for an advertisement background (${size.label}): wooden table in the lower foreground with clear empty space in the centre, market stalls softly blurred behind, ${variants[i % variants.length]}. Absolutely no product, no food, no people holding products, and no text, letters, signs or labels anywhere.`;
+        const bg = await generateImage(prompt, { model: MODELS.logo, mode: "scene", width: size.w, height: size.h, onLog: (l) => genLog.push(l) });
+        clean = await compositeProduct(bg, prodImg, { width: size.w, height: size.h, footerH });
+      } else {
+        // No product picked: scene + product via restyle reference if available, else plain scene.
+        prompt = promptOverride || `advertising product photo (${size.label}) for a ${goal} campaign featuring ${body.product || "our product"}. Brand colours: ${brandColors.join(", ") || "monochrome"}. ${variants[i % variants.length]}. Absolutely no text, letters, signs, labels, logos or writing anywhere, no watermark.`;
+        clean = prodImg
+          ? await generateImage(prompt, { model: MODELS.ad, mode: "restyle", width: size.w, height: size.h, refImages: [prodImg], onLog: (l) => genLog.push(l) })
+          : await generateImage(prompt, { model: MODELS.logo, mode: "scene", width: size.w, height: size.h, onLog: (l) => genLog.push(l) });
+      }
+      const done = await compositeAd(clean, { headline: h, logoDataUrl: logoImage, width: size.w, height: size.h, footerFields: body.footerFields, footer: contactLine, price: prod?.price, brandColor });
       await uploadToStorage(done, `ads/${Date.now()}-${i}.png`);
-      return done;
-    }));
-    // (images array is in headline order because Promise.all preserves order)
+      return { done, clean, prompt, productName: prod?.name || "" };
+    });
+    const results = await Promise.all(jobs);
+    const images = results.map((r) => r.done);
+    const cleanImages = results.map((r) => r.clean);
+    const prompts = results.map((r) => r.prompt);
     let captions = heads.map((h, i) => CAPTION_TEMPLATES[(i + variantSeed) % 4](h, business || "", offer));
-    // duplicate guard: if two captions collide, regenerate the later one with a different template
     captions = captions.map((c, i) => captions.indexOf(c) === i ? c : CAPTION_TEMPLATES[(i + 1) % 4](heads[i], business || "", offer + "(weekend special)"));
-    return Response.json({ images, headlines: heads, captions, prompts, neuronsLeft: neuronsLeftToday(), provider: process.env.IMAGE_PROVIDER || "cloudflare" });
+    return Response.json({ images, cleanImages, headlines: heads, captions, prompts, genLog, productNames: results.map((r) => r.productName), modes: heads.map(() => mode), neuronsLeft: neuronsLeftToday(), provider: process.env.IMAGE_PROVIDER || "cloudflare" });
   } catch (e) {
-    if (e instanceof ImageConfigError) return Response.json({ error: e.message, fallback: "svg-ads" }, { status: 503 });
-    if (e instanceof ImageLimitError) return Response.json({ error: e.message, fallback: "svg-ads" }, { status: 429 });
-    return Response.json({ error: e instanceof Error ? e.message : "Ad generation failed. Retry." }, { status: 502 });
+    if (e instanceof ImageConfigError) return Response.json({ error: e.message, fallback: "svg-ads", genLog }, { status: 503 });
+    if (e instanceof ImageLimitError) return Response.json({ error: e.message, fallback: "svg-ads", genLog }, { status: 429 });
+    return Response.json({ error: e instanceof Error ? e.message : "Ad generation failed. Retry.", genLog }, { status: 502 });
   }
 }

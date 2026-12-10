@@ -5,7 +5,7 @@ import { Renderer } from "@openuidev/react-lang";
 import gsap from "gsap";
 import {
   LayoutGrid, Briefcase, BookOpen, TrendingUp, Megaphone, ShieldCheck, FileCheck2,
-  Package, CalendarDays, Sparkles, ArrowRight, Check, AlertTriangle, RefreshCw, Link2, Unlink,
+  Package, CalendarDays, Sparkles, ArrowRight, Check, AlertTriangle, RefreshCw, Link2, Unlink, Image as ImageIcon,
 } from "lucide-react";
 import { library } from "@/lib/errand-library";
 import { programFor, ledgerCSV, DEMO_PROFILE, SEED_LEDGER, DEMO_STOCK, monthLabel, type BusinessProfile, type LedgerLine, type AgentId, type ProgramOpts } from "@/lib/programs";
@@ -15,8 +15,8 @@ import { store } from "@/lib/store";
 
 type Done = { id: number; text: string; time: string };
 type ActionStatus = { tone: "loading" | "success" | "error"; msg: string; retry?: () => void } | null;
-type AdGen = { img: string; headline: string; caption: string; prompt?: string; suggestedPrompt?: string };
-type Product = { id: string; name: string; price: string; photo: string; use: boolean };
+type AdGen = { img: string; headline: string; caption: string; prompt?: string; suggestedPrompt?: string; cleanImg?: string; productName?: string; productIds?: string[]; mode?: string; hashtags?: string; cta?: string; sugHeadline?: string; sugCaption?: string; format?: string };
+type Product = { id: string; name: string; price: string; photo: string; cutout: string; use: boolean };
 type Weekly = { enabled: boolean; day: string; time: string };
 
 const AGENTS: { id: AgentId; label: string; prompt: string; icon: React.ReactNode }[] = [
@@ -97,6 +97,28 @@ export default function Page() {
   const [showConnections, setShowConnections] = useState(false);
   const [neuronsLeft, setNeuronsLeft] = useState<number | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [adsTab, setAdsTab] = useState<"create" | "library">("create");
+  const [adMode, setAdMode] = useState<"real" | "restyle">("real");
+  const [adError, setAdError] = useState<string | null>(null);
+  const [editProdId, setEditProdId] = useState<string | null>(null);
+  const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  const [editDraft, setEditDraft] = useState<{ headline: string; caption: string; hashtags: string; cta: string; prompt: string; mode: string; productIds: string[] } | null>(null);
+  const [lightbox, setLightbox] = useState<{ list: AdGen[]; idx: number; source: "gen" | "inbox" } | null>(null);
+  const [lbFormat, setLbFormat] = useState("square");
+  const [lbBusy, setLbBusy] = useState(false);
+  const [lbScale, setLbScale] = useState(1);
+  const lbPinch = useRef(0);
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightbox(null);
+      if (e.key === "ArrowRight") setLightbox((lb) => lb ? { ...lb, idx: (lb.idx + 1) % lb.list.length } : lb);
+      if (e.key === "ArrowLeft") setLightbox((lb) => lb ? { ...lb, idx: (lb.idx - 1 + lb.list.length) % lb.list.length } : lb);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightbox !== null]);
   const [adFormat, setAdFormat] = useState("square");
   const [inboxAds, setInboxAds] = useState<AdGen[]>([]);
   const [weekly, setWeekly] = useState<Weekly>({ enabled: false, day: "Saturday", time: "09:00" });
@@ -120,7 +142,14 @@ export default function Page() {
     setGeneratedAds(store.get(store.keys.ads, []));
     setUploads(store.get(store.keys.uploads, []));
     setRegSteps(store.get(store.keys.regSteps, []));
-    setProducts(store.get("errand-products", []));
+    setSelectedIds(store.get("errand-selected-products", []));
+    void (async () => {
+      const { idbGetProducts } = await import("@/lib/idb");
+      const stored = await idbGetProducts();
+      if (stored.length) { setProducts(stored.map((p) => ({ ...p, use: true }))); return; }
+      const legacy = store.get("errand-products", [] as Product[]);
+      if (legacy.length) { setProducts(legacy.map((p) => ({ ...p, cutout: p.cutout || p.photo }))); for (const p of legacy) void (await import("@/lib/idb")).idbPutProduct({ id: p.id, name: p.name, price: p.price, photo: p.photo, cutout: p.cutout || p.photo, createdAt: Date.now() }).catch(() => {}); }
+    })();
     setInboxAds(store.get("errand-ads-inbox", []));
     setWeekly(store.get("errand-weekly", { enabled: false, day: "Saturday", time: "09:00" }));
     setProfile((prev) => { if (prev && /····.*····/.test(prev.bank)) { const clean = prev.bank.replace(/\s*····\s*····/, " ····"); const fixed = { ...prev, bank: clean }; store.set(PROFILE_KEY, fixed); return fixed; } return prev; });
@@ -207,6 +236,49 @@ export default function Page() {
   // Shrink generated PNGs to JPEG before storing — 4 full PNG data URLs blow the localStorage
   // quota and the Ads Inbox/ads silently failed to persist across reloads.
   const shrinkImage = async (dataUrl: string, maxDim = 900): Promise<string> => { try { const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = dataUrl; }); const scale = Math.min(1, maxDim / Math.max(img.width, img.height)); const cv = document.createElement("canvas"); cv.width = Math.round(img.width * scale); cv.height = Math.round(img.height * scale); cv.getContext("2d")?.drawImage(img, 0, 0, cv.width, cv.height); return cv.toDataURL("image/jpeg", 0.82); } catch { return dataUrl; } };
+  const footerFieldsFor = (p: BusinessProfile) => [
+    ...(p.ownerContact?.trim() ? [{ icon: "phone", text: p.ownerContact.trim() }] : []),
+    ...(p.extra?.["Email"]?.trim() ? [{ icon: "email", text: p.extra["Email"].trim() }] : []),
+    ...(p.address?.trim() ? [{ icon: "area", text: p.address.trim() }] : []),
+    ...(p.extra?.["Website"]?.trim() ? [{ icon: "website", text: p.extra["Website"].trim() }] : []),
+  ];
+  const persistProduct = async (pr: Product) => {
+    const { idbPutProduct } = await import("@/lib/idb");
+    await idbPutProduct({ id: pr.id, name: pr.name, price: pr.price, photo: pr.photo, cutout: pr.cutout, createdAt: Date.now() });
+    // IndexedDB is the primary store. (Supabase Storage mirror requires server keys; see /api/health.)
+  };
+  const addProductFiles = async (files: File[]) => {
+    const imgs = files.filter((f) => f.type.startsWith("image/"));
+    if (!imgs.length) return;
+    for (const f of imgs) {
+      setStatus({ tone: "loading", msg: `Saving ${f.name} — removing background…` });
+      const photo = await new Promise<string>((res) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.readAsDataURL(f); });
+      let cutout = photo;
+      try { const { removeBackground } = await import("@/lib/bgremove"); cutout = await removeBackground(photo); } catch { /* keep original if removal unavailable */ }
+      const pr: Product = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name: f.name.replace(/\.[^.]+$/, "").replace(/[-_]/g, " "), price: "", photo, cutout, use: true };
+      try { await persistProduct(pr); } catch { setStatus({ tone: "error", msg: `Could not save ${f.name} to the Product Library.` }); continue; }
+      setProducts((xs) => [...xs, pr]);
+      setSelectedIds((xs) => { const n = xs.length < 4 ? [...xs, pr.id] : xs; store.set("errand-selected-products", n); return n; });
+      setStatus({ tone: "success", msg: `${pr.name} saved to your Product Library (original + background-removed cutout).` });
+    }
+  };
+  const toggleSelected = (id: string) => setSelectedIds((xs) => { const next = xs.includes(id) ? xs.filter((x) => x !== id) : xs.length < 4 ? [...xs, id] : xs; store.set("errand-selected-products", next); return next; });
+  const switchLbSize = async (fmt: string) => {
+    if (!lightbox || fmt === lbFormat || lbBusy) return;
+    const ad = lightbox.list[lightbox.idx]; if (!ad) return;
+    setLbFormat(fmt); setLbBusy(true);
+    try {
+      const picked = products.filter((p) => (ad.productIds || []).includes(p.id));
+      const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ business: profile?.name, format: fmt, headline: ad.headline, brandColor: profile?.brandColors?.[0] || profile?.brand, brandColors: profile?.brandColors || [], products: picked.map((p) => ({ name: p.name, price: p.price, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile?.logo, footerFields: profile ? footerFieldsFor(profile) : [], mode: ad.mode || adMode, promptOverride: ad.prompt, count: 1 }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `Size switch failed (${r.status}).`);
+      const updated: AdGen = { ...ad, img: await shrinkImage(j.images[0]), format: fmt, cleanImg: j.cleanImages?.[0] ? await shrinkImage(j.cleanImages[0], 700) : ad.cleanImg };
+      setLightbox((lb) => lb ? { ...lb, list: lb.list.map((a, k) => k === lb.idx ? updated : a) } : lb);
+      if (lightbox.source === "gen") { const n = generatedAds.map((a, k) => k === lightbox.idx ? updated : a); setGeneratedAds(n); store.set(store.keys.ads, n); }
+      else { const n = inboxAds.map((a, k) => k === lightbox.idx ? updated : a); setInboxAds(n); store.set("errand-ads-inbox", n); }
+    } catch (e) { setStatus({ tone: "error", msg: e instanceof Error ? e.message : "Size switch failed." }); }
+    finally { setLbBusy(false); }
+  };
   const saveProfile = (p: BusinessProfile) => {
     setProfile(p);
     // A full-size logo data URL can blow the localStorage quota and silently drop the whole profile.
@@ -254,13 +326,18 @@ export default function Page() {
             let transparent = d.logoDataUrl;
             let removed = false;
             try { const { removeBackground } = await import("@/lib/bgremove"); transparent = await removeBackground(d.logoDataUrl); removed = true; } catch { /* keep original if removal unavailable */ }
+            // Verify transparency: corner pixels must have alpha 0, otherwise run removal once more and flag it.
+            const cornersOk = async (u: string) => { try { const img = await new Promise<HTMLImageElement>((res2, rej2) => { const i = new Image(); i.onload = () => res2(i); i.onerror = rej2; i.src = u; }); const cv = document.createElement("canvas"); cv.width = img.width; cv.height = img.height; const cx = cv.getContext("2d", { willReadFrequently: true }); if (!cx) return false; cx.drawImage(img, 0, 0); const px = (x: number, y: number) => cx.getImageData(x, y, 1, 1).data[3]; return px(0, 0) === 0 && px(img.width - 1, 0) === 0 && px(0, img.height - 1) === 0 && px(img.width - 1, img.height - 1) === 0; } catch { return false; } };
+            let verified = await cornersOk(transparent);
+            if (removed && !verified) { try { const { removeBackground } = await import("@/lib/bgremove"); transparent = await removeBackground(transparent); verified = await cornersOk(transparent); } catch { /* flagged below */ } }
+            const transFlag = verified ? "" : " ⚠ Transparency could not be verified (corner alpha) — check the checkerboard preview.";
             const colors = await extractColors(transparent);
             p = { ...p, logo: transparent, brandColors: colors, brand: colors[0] || p.brand };
             const small = transparent.length < 1_500_000 ? transparent : undefined;
             if (small) store.set("errand-logo-data", small);
             setLogoPreview({ before: d.logoDataUrl, after: transparent });
             saveProfile(p);
-            succeed(id, removed ? `Transparent logo saved${colors.length ? ` — brand colours ${colors.join(", ")}` : ""}. Background removed; preview above — Undo available.` : `Logo saved to your profile.`);
+            succeed(id, (removed ? `Transparent logo saved${colors.length ? ` — brand colours ${colors.join(", ")}` : ""}. Background removed; preview above — Undo available.` : `Logo saved to your profile.`) + transFlag);
             setTimeout(() => runLocal("Generate a logo for my business", p, extra, imported, optsFor()), 350);
           } else if (d.brand) { p = { ...p, brand: d.brand }; saveProfile(p); succeed(id, `Brand colour ${d.brand} saved.`); }
         } else if (id === "generate-logo-ai") {
@@ -317,28 +394,33 @@ export default function Page() {
           const r = await downloadPurchaseOrder(profile, d.label || "Bread flour");
           succeed(id, `Purchase order for ${r.item} × ${r.qty} downloaded — show it over more logos above. Option to email: use your mail app with the PDF attached.`);
         } else if (id === "generate-ads" || id === "run-weekly-now") {
-          const selected = products.filter((x) => x.use);
-          const refs = selected.map((x) => x.photo);
+          setAdError(null);
+          const picked = selectedIds.length ? products.filter((x) => selectedIds.includes(x.id)) : products.filter((x) => x.use).slice(0, 4);
           const contactLine = [profile.ownerContact, profile.extra?.["Email"], profile.extra?.["Website"], profile.address].filter(Boolean).join(" · ");
-          setStatus({ tone: "loading", msg: `Generating 4 ads (${adFormat}) with Cloudflare…` });
-          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: selected[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, offer: "", brandColors: profile.brandColors || [profile.brand], productImage: refs[0], productImages: refs.slice(1), logoImage: profile.logo, contactLine }) });
+          setStatus({ tone: "loading", msg: `Generating 4 ads (${adFormat}, ${adMode === "real" ? "Real product" : "AI restyle"}) with Cloudflare…` });
+          const modeNow = (d.fields?.mode as string) || adMode;
+          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: picked[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, offer: "", brandColors: profile.brandColors || [profile.brand], brandColor: profile.brandColors?.[0] || profile.brand, products: picked.slice(0, 4).map((p) => ({ name: p.name, price: p.price, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile.logo, contactLine, footerFields: footerFieldsFor(profile), mode: modeNow, headline: d.fields?.headline }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Ad generation failed (${r.status}).`);
           if (typeof j.neuronsLeft === "number") setNeuronsLeft(j.neuronsLeft);
-          const ads: AdGen[] = await Promise.all((j.images as string[]).map(async (img, i) => ({ img: await shrinkImage(img), headline: j.headlines?.[i] || "Market day", caption: j.captions?.[i] || "", prompt: j.prompts?.[i] || "", suggestedPrompt: j.prompts?.[i] || "" })));
+          const ads: AdGen[] = await Promise.all((j.images as string[]).map(async (img, i) => ({ img: await shrinkImage(img), cleanImg: j.cleanImages?.[i] ? await shrinkImage(j.cleanImages[i], 700) : undefined, headline: j.headlines?.[i] || "Market day", caption: j.captions?.[i] || "", prompt: j.prompts?.[i] || "", suggestedPrompt: j.prompts?.[i] || "", sugHeadline: j.headlines?.[i] || "", sugCaption: j.captions?.[i] || "", productName: j.productNames?.[i] || picked[i % Math.max(1, picked.length)]?.name || "", productIds: picked[i % Math.max(1, picked.length)] ? [picked[i % Math.max(1, picked.length)].id] : [], mode: modeNow, format: adFormat })));
           if (id === "run-weekly-now") { setInboxAds(ads); store.set("errand-ads-inbox", ads); succeed(id, `4 fresh ads landed in your Ads Inbox below — marked New. Nothing posts until you approve.`); }
           else { setGeneratedAds(ads); store.set(store.keys.ads, ads); succeed(id, `4 ads generated — see the gallery below this screen.`); }
         } else if (id === "regenerate-ad") {
+          setAdError(null);
           const idx = Number(d.fields?.index ?? -1); const promptText = d.fields?.prompt || "";
           const target = generatedAds[idx]; if (!target || idx < 0) throw new Error("That ad no longer exists — regenerate the set.");
           setStatus({ tone: "loading", msg: `Regenerating ad ${idx + 1} from your prompt…` });
-          const selected = products.filter((x) => x.use);
+          const wantIds = (d.fields?.productIds || "").split(",").filter(Boolean);
+          const picked = (wantIds.length ? products.filter((x) => wantIds.includes(x.id)) : target.productIds?.length ? products.filter((x) => target.productIds!.includes(x.id)) : products.filter((x) => selectedIds.includes(x.id))).slice(0, 4);
           const contactLine = [profile.ownerContact, profile.extra?.["Email"], profile.extra?.["Website"], profile.address].filter(Boolean).join(" · ");
-          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: selected[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, headline: target.headline, brandColors: profile.brandColors || [profile.brand], productImage: selected[0]?.photo, logoImage: profile.logo, contactLine, promptOverride: promptText, count: 1 }) });
+          const modeNow = d.fields?.mode || target.mode || adMode;
+          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: picked[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: d.fields?.format || target.format || adFormat, headline: d.fields?.headline || target.headline, brandColors: profile.brandColors || [profile.brand], brandColor: profile.brandColors?.[0] || profile.brand, products: picked.map((p) => ({ name: p.name, price: p.price, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile.logo, contactLine, footerFields: footerFieldsFor(profile), mode: modeNow, promptOverride: promptText, count: 1 }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Regeneration failed (${r.status}).`);
           const shrunk = await shrinkImage(j.images[0]);
-          const next = generatedAds.map((a, i2) => i2 === idx ? { ...a, img: shrunk, prompt: promptText } : a);
+          const cleanShrunk = j.cleanImages?.[0] ? await shrinkImage(j.cleanImages[0], 700) : target.cleanImg;
+          const next = generatedAds.map((a, i2) => i2 === idx ? { ...a, img: shrunk, cleanImg: cleanShrunk, prompt: promptText, mode: modeNow, productIds: picked.map((p) => p.id), productName: picked[0]?.name || a.productName } : a);
           setGeneratedAds(next); store.set(store.keys.ads, next);
           succeed(id, `Ad ${idx + 1} regenerated from your prompt.`);
         } else if (id === "connect-google") {
@@ -367,6 +449,7 @@ export default function Page() {
         } else { resultEvent(id, true); }
       } catch (err) {
         window.dispatchEvent(new CustomEvent("errand-logos", { detail: { busy: false } }));
+        if (id === "generate-ads" || id === "run-weekly-now" || id === "regenerate-ad") setAdError(err instanceof Error ? err.message : "Something failed.");
         fail(id, err instanceof Error ? err.message : "Something failed.", () => window.dispatchEvent(new CustomEvent("errand-action", { detail: d })));
       }
     };
@@ -501,6 +584,9 @@ export default function Page() {
               <span style={{ display: "grid", placeItems: "center", color: active === a.id ? "#fff" : "#737373" }}>{a.icon}</span><span className="side-label">{a.label}</span>
             </button>
           ))}
+          <button aria-label="Product Library" onClick={() => { setActive("ads"); setAdsTab("library"); }} style={{ display: "flex", alignItems: "center", gap: 11, textAlign: "left", border: 0, borderRadius: 12, padding: "10px 12px", fontSize: 14, whiteSpace: "nowrap", fontWeight: active === "ads" && adsTab === "library" ? 800 : 600, cursor: "pointer", background: active === "ads" && adsTab === "library" ? "#171717" : "transparent", color: active === "ads" && adsTab === "library" ? "#fff" : "#404040" }}>
+            <span style={{ display: "grid", placeItems: "center", color: active === "ads" && adsTab === "library" ? "#fff" : "#737373" }}><ImageIcon size={17} /></span><span className="side-label">Product Library</span>
+          </button>
           <div className="side-foot" style={{ marginTop: "auto" }}>
             <div style={{ display: "grid", gap: 8 }}>
               <label style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "9px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
@@ -532,6 +618,13 @@ export default function Page() {
               <span style={{ flex: 1 }}>{status.msg}</span>
               {status.tone === "error" && status.retry && <button onClick={status.retry} aria-label="Retry last action" style={{ display: "inline-flex", alignItems: "center", gap: 6, border: "1px solid #991b1b", background: "#fff", color: "#991b1b", borderRadius: 999, padding: "6px 13px", fontWeight: 800, fontSize: 12.5, cursor: "pointer" }}><RefreshCw size={13} /> Retry</button>}
               <button onClick={() => setStatus(null)} aria-label="Dismiss" style={{ border: 0, background: "transparent", color: "#a3a3a3", cursor: "pointer", fontWeight: 800 }}>×</button>
+            </div>
+          )}
+
+          {active === "profile" && profile?.logo && (
+            <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "14px 18px", marginBottom: 14, display: "flex", gap: 14, alignItems: "center" }}>
+              <img src={profile.logo} alt="Saved business logo with transparent background" style={{ width: 84, height: 84, objectFit: "contain", border: "1px solid #e5e5e5", borderRadius: 12, background: "repeating-conic-gradient(#d9d9d9 0% 25%, #fff 0% 50%) 0 0/16px 16px" }} />
+              <div><b style={{ fontSize: 14 }}>Your saved logo</b><div style={{ fontSize: 12.5, color: "#737373", marginTop: 3 }}>Shown on a checkerboard — transparency shows through. This exact transparent PNG is used on every ad.</div></div>
             </div>
           )}
 
@@ -578,61 +671,112 @@ export default function Page() {
           {active === "ads" && (
             <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "16px 18px", marginBottom: 14 }}>
               <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
-                <b style={{ fontSize: 15 }}>Product Library</b>
+                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <button aria-label="Create ads tab" onClick={() => setAdsTab("create")} style={{ border: "1px solid #171717", background: adsTab === "create" ? "#171717" : "#fff", color: adsTab === "create" ? "#fff" : "#171717", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Create ads</button>
+                  <button aria-label="Product Library tab" onClick={() => setAdsTab("library")} style={{ border: "1px solid #171717", background: adsTab === "library" ? "#171717" : "#fff", color: adsTab === "library" ? "#fff" : "#171717", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Product Library</button>
+                </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                   <select aria-label="Ad format" value={adFormat} onChange={(e) => setAdFormat(e.target.value)} style={{ border: "1px solid #e5e5e5", borderRadius: 999, padding: "8px 12px", fontSize: 13, fontWeight: 700, background: "#fff" }}>
                     <option value="square">Post 1080×1080</option><option value="story">Story 1080×1920</option><option value="banner">Banner 1200×628</option>
                   </select>
-                  <label style={{ border: "1px solid #171717", background: "#171717", color: "#fff", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Add photos<input type="file" accept="image/*" multiple aria-label="Add product photos" style={{ display: "none" }} onChange={(e) => { const fs = [...(e.target.files || [])]; fs.forEach((f) => { const r = new FileReader(); r.onload = () => { const photo = String(r.result); setProducts((xs) => { const next = [...xs, { id: String(Date.now()) + Math.random(), name: f.name.replace(/\.[^.]+$/, "").replace(/[-_]/g, " "), price: "", photo, use: true }]; if (photo.length < 1_500_000) store.set("errand-products", next); return next; }); }; r.readAsDataURL(f); }); e.target.value = ""; }} /></label>
-                  <label style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 750, cursor: "pointer" }}>Take photo<input type="file" accept="image/*" capture="environment" aria-label="Take product photo" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; if (!f) return; const r = new FileReader(); r.onload = () => { const photo = String(r.result); setProducts((xs) => [...xs, { id: String(Date.now()), name: "New product", price: "", photo, use: true }]); }; r.readAsDataURL(f); e.target.value = ""; }} /></label>
+                  <span style={{ display: "inline-flex", border: "1px solid #e5e5e5", borderRadius: 999, overflow: "hidden" }}>
+                    <button aria-label="Real product mode" onClick={() => setAdMode("real")} style={{ border: 0, background: adMode === "real" ? "#171717" : "#fff", color: adMode === "real" ? "#fff" : "#404040", padding: "8px 13px", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>Real product</button>
+                    <button aria-label="AI restyle mode" onClick={() => setAdMode("restyle")} style={{ border: 0, background: adMode === "restyle" ? "#171717" : "#fff", color: adMode === "restyle" ? "#fff" : "#404040", padding: "8px 13px", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>AI restyle</button>
+                  </span>
                 </div>
               </div>
-              <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/")).forEach((f) => { const r = new FileReader(); r.onload = () => setProducts((xs) => [...xs, { id: String(Date.now()) + Math.random(), name: f.name.replace(/\.[^.]+$/, ""), price: "", photo: String(r.result), use: true }]); r.readAsDataURL(f); }); }} style={{ border: "1.5px dashed #d4d4d4", borderRadius: 14, padding: products.length ? 10 : "18px 14px", marginTop: 12, textAlign: "center", color: "#737373", fontSize: 13 }}>
-                {products.length === 0 ? "Drop product photos here, or use Add photos / Take photo above. Tick a product to use it as the reference in your next ads." : (
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, textAlign: "left" }}>
-                    {products.map((pr) => (
-                      <div key={pr.id} style={{ border: "1px solid #e5e5e5", borderRadius: 14, padding: 10 }}>
-                        <img src={pr.photo} alt={pr.name} style={{ width: "100%", height: 110, objectFit: "cover", borderRadius: 10 }} />
-                        <input aria-label="Product name" value={pr.name} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, name: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", marginTop: 8, border: "1px solid #e5e5e5", borderRadius: 9, padding: "7px 10px", fontSize: 13, fontWeight: 700 }} />
-                        <input aria-label="Product price" placeholder="Price e.g. R65" value={pr.price} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, price: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", marginTop: 6, border: "1px solid #e5e5e5", borderRadius: 9, padding: "7px 10px", fontSize: 13 }} />
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
-                          <label style={{ fontSize: 12.5, fontWeight: 700, display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={pr.use} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, use: e.target.checked } : x))} /> Use in ads</label>
-                          <button aria-label={`Remove ${pr.name}`} onClick={() => { setProducts((xs) => { const next = xs.filter((x) => x.id !== pr.id); store.set("errand-products", next); return next; }); }} style={{ border: 0, background: "transparent", color: "#991b1b", fontWeight: 800, cursor: "pointer", fontSize: 12.5 }}>Remove</button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <button onClick={() => { const next = products; if (next.some((x) => x.photo.length >= 1_500_000)) { setStatus({ tone: "error", msg: "A photo is too large to save in this browser — it will still work this session. Remove large photos to keep the library saved." }); } else { store.set("errand-products", next); setStatus({ tone: "success", msg: "Product Library saved." }); } }} aria-label="Save product library" style={{ marginTop: 10, border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "8px 15px", fontWeight: 750, fontSize: 13, cursor: "pointer" }}>Save library</button>
+              <div style={{ fontSize: 12.5, color: "#737373", marginTop: 8 }}>{adMode === "real" ? "Real product: we generate only the background scene, then place your actual cut-out product photo on it — your real product is guaranteed in every ad." : "AI restyle: your product photo is sent to the image model as a reference and restyled into the scene (multipart input_image_0, under 512px)."}</div>
 
-              <div style={{ borderTop: "1px solid #f0f0f0", marginTop: 16, paddingTop: 14 }}>
-                <label style={{ display: "flex", gap: 9, alignItems: "center", fontWeight: 800, fontSize: 14 }}><input type="checkbox" checked={weekly.enabled} onChange={async (e) => { const w = { ...weekly, enabled: e.target.checked }; setWeekly(w); store.set("errand-weekly", w); await fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(w) }).catch(() => {}); setStatus({ tone: "success", msg: w.enabled ? `Weekly ads on — every ${w.day} at ${w.time}. They land in the Ads Inbox; nothing posts itself.` : "Weekly ads off." }); }} /> New ads every week</label>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
-                  <select aria-label="Weekly ads day" value={weekly.day} onChange={(e) => { const w = { ...weekly, day: e.target.value }; setWeekly(w); store.set("errand-weekly", w); void fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(w) }).catch(() => {}); }} style={{ border: "1px solid #e5e5e5", borderRadius: 999, padding: "8px 12px", fontSize: 13, fontWeight: 700, background: "#fff" }}>{["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"].map((d) => <option key={d}>{d}</option>)}</select>
-                  <input type="time" aria-label="Weekly ads time" value={weekly.time} onChange={(e) => { const w = { ...weekly, time: e.target.value }; setWeekly(w); store.set("errand-weekly", w); }} style={{ border: "1px solid #e5e5e5", borderRadius: 999, padding: "8px 12px", fontSize: 13, fontWeight: 700 }} />
-                  <button onClick={() => window.dispatchEvent(new CustomEvent("errand-action", { detail: { id: "run-weekly-now" } }))} aria-label="Run weekly ads now" style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "9px 16px", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Run now</button>
-                </div>
-                {inboxAds.length > 0 && (
-                  <div style={{ marginTop: 14 }}>
-                    <b style={{ fontSize: 14 }}>Ads Inbox — New</b>
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 12, marginTop: 10 }}>
-                      {inboxAds.map((ad, i) => (
-                        <div key={i} style={{ border: "1px solid #e5e5e5", borderRadius: 14, overflow: "hidden" }}>
-                          <img src={ad.img} alt={ad.headline} style={{ width: "100%", height: 170, objectFit: "cover", display: "block" }} />
-                          <div style={{ padding: "10px 12px" }}>
-                            <b style={{ fontSize: 13 }}>{ad.headline}</b>
-                            <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
-                              <button aria-label={`Approve ad ${i + 1}`} onClick={() => { const approved = [ad, ...generatedAds]; setGeneratedAds(approved); store.set(store.keys.ads, approved); const rest = inboxAds.filter((_, j) => j !== i); setInboxAds(rest); store.set("errand-ads-inbox", rest); notify(`Approved: ${ad.headline}`); }} style={{ border: "1px solid #171717", background: "#171717", color: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 750, cursor: "pointer" }}>Approve</button>
-                              <button aria-label={`Delete inbox ad ${i + 1}`} onClick={() => { const rest = inboxAds.filter((_, j) => j !== i); setInboxAds(rest); store.set("errand-ads-inbox", rest); setStatus({ tone: "success", msg: "Inbox ad deleted." }); }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Delete</button>
+              {adsTab === "library" ? (
+                <div style={{ marginTop: 14 }}>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <label style={{ border: "1px solid #171717", background: "#171717", color: "#fff", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Add photos<input type="file" accept="image/*" multiple aria-label="Add product photos" style={{ display: "none" }} onChange={(e) => { void addProductFiles([...(e.target.files || [])]); e.target.value = ""; }} /></label>
+                    <label style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 750, cursor: "pointer" }}>Take photo<input type="file" accept="image/*" capture="environment" aria-label="Take product photo" style={{ display: "none" }} onChange={(e) => { void addProductFiles([...(e.target.files || [])]); e.target.value = ""; }} /></label>
+                    <span style={{ fontSize: 12.5, color: "#737373" }}>Background is removed on upload — original and cutout are both kept, saved in this browser (IndexedDB).</span>
+                  </div>
+                  <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void addProductFiles([...e.dataTransfer.files]); }} style={{ border: "1.5px dashed #d4d4d4", borderRadius: 14, padding: products.length ? 10 : "18px 14px", marginTop: 12, textAlign: "center", color: "#737373", fontSize: 13 }}>
+                    {products.length === 0 ? "Drop product photos here, or use Add photos / Take photo above." : (
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, textAlign: "left" }}>
+                        {products.map((pr) => (
+                          <div key={pr.id} style={{ border: "1px solid #e5e5e5", borderRadius: 14, padding: 10 }}>
+                            <img src={pr.cutout || pr.photo} alt={pr.name} style={{ width: "100%", height: 110, objectFit: "contain", borderRadius: 10, background: "repeating-conic-gradient(#f0f0f0 0% 25%, #fff 0% 50%) 0 0/16px 16px" }} />
+                            <div style={{ display: "flex", gap: 6, marginTop: 6, alignItems: "center" }}>
+                              <img src={pr.photo} alt="" style={{ width: 30, height: 30, borderRadius: 6, objectFit: "cover" }} /><span style={{ fontSize: 11, color: "#737373" }}>original · cutout above</span>
+                            </div>
+                            <input aria-label="Product name" value={pr.name} disabled={editProdId !== pr.id} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, name: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", marginTop: 8, border: "1px solid #e5e5e5", borderRadius: 9, padding: "7px 10px", fontSize: 13, fontWeight: 700 }} />
+                            <input aria-label="Product price" placeholder="Price e.g. R65" value={pr.price} disabled={editProdId !== pr.id} onChange={(e) => setProducts((xs) => xs.map((x) => x.id === pr.id ? { ...x, price: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", marginTop: 6, border: "1px solid #e5e5e5", borderRadius: 9, padding: "7px 10px", fontSize: 13 }} />
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, flexWrap: "wrap", gap: 6 }}>
+                              <label style={{ fontSize: 12.5, fontWeight: 700, display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={selectedIds.includes(pr.id)} onChange={() => toggleSelected(pr.id)} /> Use in ads</label>
+                              {editProdId === pr.id ? (
+                                <button aria-label={`Save ${pr.name}`} onClick={async () => { await persistProduct(pr); setEditProdId(null); setStatus({ tone: "success", msg: `${pr.name} saved.` }); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Save</button>
+                              ) : (
+                                <button aria-label={`Edit ${pr.name}`} onClick={() => setEditProdId(pr.id)} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Edit</button>
+                              )}
+                              <button aria-label={`Delete ${pr.name}`} onClick={async () => { const { idbDeleteProduct } = await import("@/lib/idb"); await idbDeleteProduct(pr.id); setProducts((xs) => xs.filter((x) => x.id !== pr.id)); setSelectedIds((xs) => { const n = xs.filter((x) => x !== pr.id); store.set("errand-selected-products", n); return n; }); setStatus({ tone: "success", msg: `${pr.name} deleted from the Product Library.` }); }} style={{ border: 0, background: "transparent", color: "#991b1b", fontWeight: 800, cursor: "pointer", fontSize: 12.5 }}>Delete</button>
                             </div>
                           </div>
-                        </div>
-                      ))}
-                    </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div style={{ marginTop: 14 }}>
+                  <b style={{ fontSize: 14 }}>Use these products</b>
+                  {products.length === 0 ? (
+                    <div style={{ fontSize: 13, color: "#737373", marginTop: 8 }}>No library photos yet — open the <button onClick={() => setAdsTab("library")} style={{ border: 0, background: "transparent", color: "#171717", fontWeight: 800, cursor: "pointer", padding: 0, fontSize: 13 }}>Product Library</button> tab to add your real product photos first.</div>
+                  ) : (
+                    <>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                        {products.map((pr) => (
+                          <label key={pr.id} style={{ display: "inline-flex", alignItems: "center", gap: 7, border: selectedIds.includes(pr.id) ? "2px solid #171717" : "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "4px 12px 4px 4px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>
+                            <input type="checkbox" checked={selectedIds.includes(pr.id)} onChange={() => toggleSelected(pr.id)} aria-label={`Use ${pr.name} in ads`} />
+                            <img src={pr.cutout || pr.photo} alt={pr.name} style={{ width: 28, height: 28, borderRadius: "50%", objectFit: "contain", background: "repeating-conic-gradient(#f0f0f0 0% 25%, #fff 0% 50%) 0 0/8px 8px" }} />
+                            {pr.name}{pr.price ? ` · ${pr.price}` : ""}
+                          </label>
+                        ))}
+                      </div>
+                      <div style={{ fontSize: 12.5, color: "#737373", marginTop: 6 }}>{selectedIds.length} of 4 max selected · {selectedIds.length ? products.filter((p) => selectedIds.includes(p.id)).map((p) => p.name).join(", ") : "none picked — tick photos above (or they auto-pick when you generate)."}</div>
+                    </>
+                  )}
+
+                  {adError && (
+                    <div role="alert" style={{ marginTop: 12, border: "1px solid #fecaca", background: "#fef2f2", borderRadius: 14, padding: "12px 14px", display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                      <span style={{ fontSize: 13, color: "#991b1b", fontWeight: 700 }}>Ad generation failed: {adError}</span>
+                      <button aria-label="Retry ad generation" onClick={() => window.dispatchEvent(new CustomEvent("errand-action", { detail: { id: "generate-ads" } }))} style={{ border: 0, background: "#991b1b", color: "#fff", borderRadius: 999, padding: "8px 16px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Retry</button>
+                    </div>
+                  )}
+
+                  <div style={{ borderTop: "1px solid #f0f0f0", marginTop: 16, paddingTop: 14 }}>
+                    <label style={{ display: "flex", gap: 9, alignItems: "center", fontWeight: 800, fontSize: 14 }}><input type="checkbox" checked={weekly.enabled} onChange={async (e) => { const w = { ...weekly, enabled: e.target.checked }; setWeekly(w); store.set("errand-weekly", w); await fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(w) }).catch(() => {}); setStatus({ tone: "success", msg: w.enabled ? `Weekly ads on — every ${w.day} at ${w.time}. They land in the Ads Inbox; nothing posts itself.` : "Weekly ads off." }); }} /> New ads every week</label>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
+                      <select aria-label="Weekly ads day" value={weekly.day} onChange={(e) => { const w = { ...weekly, day: e.target.value }; setWeekly(w); store.set("errand-weekly", w); void fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(w) }).catch(() => {}); }} style={{ border: "1px solid #e5e5e5", borderRadius: 999, padding: "8px 12px", fontSize: 13, fontWeight: 700, background: "#fff" }}>{["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((d) => <option key={d}>{d}</option>)}</select>
+                      <input type="time" aria-label="Weekly ads time" value={weekly.time} onChange={(e) => { const w = { ...weekly, time: e.target.value }; setWeekly(w); store.set("errand-weekly", w); }} style={{ border: "1px solid #e5e5e5", borderRadius: 999, padding: "8px 12px", fontSize: 13, fontWeight: 700 }} />
+                      <button onClick={() => window.dispatchEvent(new CustomEvent("errand-action", { detail: { id: "run-weekly-now" } }))} aria-label="Run weekly ads now" style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "9px 16px", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Run now</button>
+                    </div>
+                    {inboxAds.length > 0 && (
+                      <div style={{ marginTop: 14 }}>
+                        <b style={{ fontSize: 14 }}>Ads Inbox — New</b>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 12, marginTop: 10 }}>
+                          {inboxAds.map((ad, i) => (
+                            <div key={i} style={{ border: "1px solid #e5e5e5", borderRadius: 14, overflow: "hidden" }}>
+                              <img src={ad.img} alt={ad.headline} onClick={() => { setLightbox({ list: inboxAds, idx: i, source: "inbox" }); setLbFormat(ad.format || "square"); setLbScale(1); }} style={{ width: "100%", height: 170, objectFit: "cover", display: "block", cursor: "zoom-in" }} />
+                              <div style={{ padding: "10px 12px" }}>
+                                <b style={{ fontSize: 13 }}>{ad.headline}</b>
+                                {ad.productName ? <div style={{ fontSize: 11.5, color: "#737373", marginTop: 3 }}>Photo: {ad.productName}</div> : null}
+                                <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+                                  <button aria-label={`Approve ad ${i + 1}`} onClick={() => { const approved = [ad, ...generatedAds]; setGeneratedAds(approved); store.set(store.keys.ads, approved); const rest = inboxAds.filter((_, j) => j !== i); setInboxAds(rest); store.set("errand-ads-inbox", rest); notify(`Approved: ${ad.headline}`); }} style={{ border: "1px solid #171717", background: "#171717", color: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 750, cursor: "pointer" }}>Approve</button>
+                                  <button aria-label={`Delete inbox ad ${i + 1}`} onClick={() => { const rest = inboxAds.filter((_, j) => j !== i); setInboxAds(rest); store.set("errand-ads-inbox", rest); setStatus({ tone: "success", msg: "Inbox ad deleted." }); }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Delete</button>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -667,8 +811,12 @@ export default function Page() {
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 14 }}>
                 {generatedAds.map((ad, i) => (
                   <div key={i} style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, overflow: "hidden" }}>
-                    <img src={ad.img} alt={ad.headline} style={{ width: "100%", height: 220, objectFit: "cover", display: "block" }} />
+                    <img src={ad.img} alt={ad.headline} onClick={() => { setLightbox({ list: generatedAds, idx: i, source: "gen" }); setLbFormat(ad.format || adFormat); setLbScale(1); }} style={{ width: "100%", height: 220, objectFit: "cover", display: "block", cursor: "zoom-in" }} />
                     <div style={{ padding: "13px 15px" }}>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                        {ad.productName ? <span style={{ fontSize: 11.5, fontWeight: 700, background: "#f0f0f0", borderRadius: 999, padding: "3px 10px" }}>Photo: {ad.productName}</span> : <span style={{ fontSize: 11.5, fontWeight: 700, background: "#fef3c7", borderRadius: 999, padding: "3px 10px" }}>No library photo used</span>}
+                        <span style={{ fontSize: 11.5, fontWeight: 700, background: "#f0f0f0", borderRadius: 999, padding: "3px 10px" }}>{ad.mode === "restyle" ? "AI restyle" : "Real product"} · {ad.format || adFormat}</span>
+                      </div>
                       <input aria-label={`Headline for ad ${i + 1}`} value={ad.headline} onChange={(e) => setGeneratedAds((xs) => xs.map((x, j) => j === i ? { ...x, headline: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontWeight: 750, fontSize: 14 }} />
                       <textarea aria-label={`Caption for ad ${i + 1}`} value={ad.caption} rows={3} onChange={(e) => setGeneratedAds((xs) => xs.map((x, j) => j === i ? { ...x, caption: e.target.value } : x))} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 13, marginTop: 8, fontFamily: "inherit" }} />
                       <textarea aria-label={`Image prompt for ad ${i + 1}`} defaultValue={ad.prompt || ""} key={ad.prompt || ""} rows={3} id={`ad-prompt-${i}`} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 12, marginTop: 8, fontFamily: "inherit" }} />
@@ -677,9 +825,54 @@ export default function Page() {
                         <button onClick={() => { const el = document.getElementById(`ad-prompt-${i}`) as HTMLTextAreaElement | null; if (el) el.value = ad.suggestedPrompt || ""; setStatus({ tone: "success", msg: "Prompt reset to the suggested version — hit Regenerate to use it." }); }} aria-label={`Reset prompt for ad ${i + 1}`} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Reset to suggested</button>
                       </div>
                       <div style={{ display: "flex", gap: 7, marginTop: 9, flexWrap: "wrap" }}>
+                        <button aria-label={`Edit ad ${i + 1}`} onClick={() => { if (editingIdx === i) { setEditingIdx(null); } else { setEditingIdx(i); setEditDraft({ headline: ad.headline, caption: ad.caption, hashtags: ad.hashtags || "", cta: ad.cta || "", prompt: ad.prompt || "", mode: ad.mode || adMode, productIds: ad.productIds?.length ? ad.productIds : selectedIds }); } }} style={{ border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 750, cursor: "pointer" }}>Edit</button>
                         <a href={ad.img} download={`errand-ad-${i + 1}.png`} style={{ border: "1px solid #171717", background: "#171717", color: "#fff", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 750, textDecoration: "none" }}>Download PNG</a>
-                        <button onClick={async () => { try { await navigator.clipboard.writeText(`${ad.headline}\n\n${ad.caption}`); notify(`Caption copied: ${ad.headline}`); setStatus({ tone: "success", msg: `Caption copied for "${ad.headline}".` }); } catch { setStatus({ tone: "error", msg: "Clipboard blocked by the browser — select the caption text and copy manually." }); } }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Copy full caption</button>
+                        <button onClick={async () => { try { await navigator.clipboard.writeText(`${ad.headline}\n\n${ad.caption}${ad.cta ? `\n${ad.cta}` : ""}${ad.hashtags ? `\n${ad.hashtags}` : ""}`); notify(`Caption copied: ${ad.headline}`); setStatus({ tone: "success", msg: `Caption copied for "${ad.headline}".` }); } catch { setStatus({ tone: "error", msg: "Clipboard blocked by the browser — select the caption text and copy manually." }); } }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Copy full caption</button>
                       </div>
+                      {editingIdx === i && editDraft && (
+                        <div style={{ borderTop: "1px solid #f0f0f0", marginTop: 12, paddingTop: 12, display: "grid", gap: 8 }}>
+                          <b style={{ fontSize: 13 }}>Edit variation {i + 1}</b>
+                          <input aria-label={`Edit headline for ad ${i + 1}`} value={editDraft.headline} onChange={(e) => setEditDraft({ ...editDraft, headline: e.target.value })} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 14, fontWeight: 750 }} />
+                          <textarea aria-label={`Edit caption for ad ${i + 1}`} value={editDraft.caption} rows={3} onChange={(e) => setEditDraft({ ...editDraft, caption: e.target.value })} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 13, fontFamily: "inherit" }} />
+                          <input aria-label={`Hashtags for ad ${i + 1}`} placeholder="Hashtags e.g. #marketday #fresh" value={editDraft.hashtags} onChange={(e) => setEditDraft({ ...editDraft, hashtags: e.target.value })} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 13 }} />
+                          <input aria-label={`Call to action for ad ${i + 1}`} placeholder="Call to action e.g. Order by Friday noon" value={editDraft.cta} onChange={(e) => setEditDraft({ ...editDraft, cta: e.target.value })} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 13 }} />
+                          <div>
+                            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#737373", marginBottom: 5 }}>Product photo(s) — max 4</div>
+                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                              {products.map((pr) => (
+                                <label key={pr.id} style={{ display: "inline-flex", alignItems: "center", gap: 6, border: "1px solid #e5e5e5", borderRadius: 999, padding: "3px 10px 3px 4px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+                                  <input type="checkbox" aria-label={`Editor use ${pr.name}`} checked={editDraft.productIds.includes(pr.id)} onChange={() => setEditDraft((d0) => d0 ? { ...d0, productIds: d0.productIds.includes(pr.id) ? d0.productIds.filter((x) => x !== pr.id) : d0.productIds.length < 4 ? [...d0.productIds, pr.id] : d0.productIds } : d0)} />
+                                  <img src={pr.cutout || pr.photo} alt="" style={{ width: 22, height: 22, borderRadius: "50%", objectFit: "contain" }} />{pr.name}
+                                </label>
+                              ))}
+                              {products.length === 0 && <span style={{ fontSize: 12.5, color: "#737373" }}>No library photos yet.</span>}
+                            </div>
+                          </div>
+                          <select aria-label={`Mode for ad ${i + 1}`} value={editDraft.mode} onChange={(e) => setEditDraft({ ...editDraft, mode: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 13, fontWeight: 700, background: "#fff", width: "100%" }}>
+                            <option value="real">Real product</option><option value="restyle">AI restyle</option>
+                          </select>
+                          <textarea aria-label={`Edit prompt for ad ${i + 1}`} value={editDraft.prompt} rows={4} onChange={(e) => setEditDraft({ ...editDraft, prompt: e.target.value })} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 12, fontFamily: "inherit" }} />
+                          <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
+                            <button aria-label={`Save text only for ad ${i + 1}`} onClick={async () => {
+                              if (!ad.cleanImg) { setStatus({ tone: "error", msg: "This ad has no clean base saved — use Regenerate image once, then text-only saves work instantly." }); return; }
+                              setStatus({ tone: "loading", msg: "Re-compositing text (no new image generated)…" });
+                              try {
+                                const picked = products.filter((p) => editDraft.productIds.includes(p.id));
+                                const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ recompositeOnly: true, baseImage: ad.cleanImg, headline: editDraft.headline, format: ad.format || adFormat, business: profile?.name, brandColor: profile?.brandColors?.[0] || profile?.brand, products: picked.map((p) => ({ name: p.name, price: p.price, cutout: p.cutout || p.photo })), logoImage: profile?.logo, footerFields: profile ? footerFieldsFor(profile) : [], mode: editDraft.mode, promptOverride: editDraft.prompt, count: 1 }) });
+                                const j = await r.json().catch(() => ({}));
+                                if (!r.ok) throw new Error(j.error || `Re-composite failed (${r.status}).`);
+                                const newImg = await shrinkImage(j.images[0]);
+                                const next = generatedAds.map((a, k) => k === i ? { ...a, img: newImg, headline: editDraft.headline, caption: editDraft.caption, hashtags: editDraft.hashtags, cta: editDraft.cta, productIds: editDraft.productIds, productName: picked[0]?.name || a.productName, mode: editDraft.mode } : a);
+                                setGeneratedAds(next); store.set(store.keys.ads, next); setEditingIdx(null);
+                                setStatus({ tone: "success", msg: `Ad ${i + 1} text updated — re-composited instantly, no new image generated.` });
+                              } catch (e) { setStatus({ tone: "error", msg: e instanceof Error ? e.message : "Re-composite failed." }); }
+                            }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "8px 14px", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>Save text only</button>
+                            <button aria-label={`Regenerate image for ad ${i + 1}`} onClick={() => { const next = generatedAds.map((a, k) => k === i ? { ...a, headline: editDraft.headline, caption: editDraft.caption, hashtags: editDraft.hashtags, cta: editDraft.cta } : a); setGeneratedAds(next); store.set(store.keys.ads, next); window.dispatchEvent(new CustomEvent("errand-action", { detail: { id: "regenerate-ad", fields: { index: String(i), prompt: editDraft.prompt, mode: editDraft.mode, productIds: editDraft.productIds.join(","), headline: editDraft.headline } } })); }} style={{ border: "1px solid #171717", background: "#fff", borderRadius: 999, padding: "8px 14px", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>Regenerate image</button>
+                            <button aria-label={`Reset ad ${i + 1} to suggested`} onClick={() => setEditDraft({ headline: ad.sugHeadline || ad.headline, caption: ad.sugCaption || ad.caption, hashtags: "", cta: "", prompt: ad.suggestedPrompt || ad.prompt || "", mode: ad.mode || "real", productIds: ad.productIds || [] })} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "8px 14px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Reset to suggested</button>
+                          </div>
+                        </div>
+                      )}
+
                     </div>
                   </div>
                 ))}
@@ -690,6 +883,27 @@ export default function Page() {
 
         </main>
       </div>
+      {lightbox && (
+        <div aria-label="Ad lightbox" onClick={() => setLightbox(null)} style={{ position: "fixed", inset: 0, background: "rgba(10,10,10,0.92)", zIndex: 60, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 16 }} onTouchStart={(e) => { if (e.touches.length === 2) lbPinch.current = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); }} onTouchMove={(e) => { if (e.touches.length === 2 && lbPinch.current > 0) { const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); setLbScale(Math.min(4, Math.max(1, d / lbPinch.current))); } }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", justifyContent: "center", marginBottom: 12 }}>
+            {([["square", "Post"], ["story", "Story"], ["banner", "Banner"]] as const).map(([fmt, label]) => (
+              <button key={fmt} aria-label={`Lightbox size ${label}`} onClick={() => void switchLbSize(fmt)} style={{ border: lbFormat === fmt ? "2px solid #fff" : "1px solid #666", background: lbFormat === fmt ? "#fff" : "transparent", color: lbFormat === fmt ? "#111" : "#fff", borderRadius: 999, padding: "8px 16px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>{label}</button>
+            ))}
+            <a href={lightbox.list[lightbox.idx]?.img} download="errand-ad.png" aria-label="Download ad" onClick={(e) => e.stopPropagation()} style={{ border: "1px solid #666", color: "#fff", borderRadius: 999, padding: "8px 16px", fontSize: 13, fontWeight: 800, textDecoration: "none" }}>Download</a>
+            <button aria-label="Close lightbox" onClick={() => setLightbox(null)} style={{ border: "1px solid #666", background: "transparent", color: "#fff", borderRadius: 999, padding: "8px 16px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Close</button>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, maxWidth: "100%" }} onClick={(e) => e.stopPropagation()}>
+            <button aria-label="Previous ad" onClick={() => { setLightbox((lb) => lb ? { ...lb, idx: (lb.idx - 1 + lb.list.length) % lb.list.length } : lb); setLbScale(1); }} style={{ border: "1px solid #666", background: "transparent", color: "#fff", borderRadius: "50%", width: 44, height: 44, fontSize: 20, cursor: "pointer", flexShrink: 0 }}>‹</button>
+            <div style={{ overflow: "auto", maxWidth: "82vw", maxHeight: "74vh", textAlign: "center" }}>
+              {lbBusy ? <div style={{ color: "#fff", fontSize: 14, padding: 40 }}>Re-laying out at this size…</div> : (
+                <img src={lightbox.list[lightbox.idx]?.img} alt={lightbox.list[lightbox.idx]?.headline || "Ad"} onClick={() => setLbScale((s) => (s === 1 ? 2 : 1))} style={{ maxWidth: "100%", maxHeight: "74vh", objectFit: "contain", transform: `scale(${lbScale})`, cursor: "zoom-in", borderRadius: 12 }} />
+              )}
+            </div>
+            <button aria-label="Next ad" onClick={() => { setLightbox((lb) => lb ? { ...lb, idx: (lb.idx + 1) % lb.list.length } : lb); setLbScale(1); }} style={{ border: "1px solid #666", background: "transparent", color: "#fff", borderRadius: "50%", width: 44, height: 44, fontSize: 20, cursor: "pointer", flexShrink: 0 }}>›</button>
+          </div>
+          <div style={{ color: "#ccc", fontSize: 13, marginTop: 10, textAlign: "center" }}>{lightbox.idx + 1} / {lightbox.list.length} · {lightbox.list[lightbox.idx]?.headline}{lightbox.list[lightbox.idx]?.productName ? ` · Photo: ${lightbox.list[lightbox.idx]?.productName}` : ""} · pinch or click image to zoom · Esc closes</div>
+        </div>
+      )}
       <style>{`.dl-spin{animation:dlspin 1s linear infinite}@keyframes dlspin{to{transform:rotate(360deg)}}`}</style>
     </div>
   );
