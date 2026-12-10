@@ -38,3 +38,11 @@ export const idbPutScreen = (id: string, spec: string, hash: string) => tx("scre
 export async function idbGetScreen(id: string): Promise<StoredScreen | null> {
   try { return (await tx<StoredScreen | undefined>("screens", "readonly", (s) => s.get(id) as IDBRequest<StoredScreen | undefined>)) || null; } catch { return null; }
 }
+
+export async function idbClearScreens(): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((res, rej) => { const t = db.transaction("screens", "readwrite"); t.objectStore("screens").clear(); t.oncomplete = () => res(); t.onerror = () => rej(t.error); });
+    db.close();
+  } catch { /* cache is best-effort */ }
+}

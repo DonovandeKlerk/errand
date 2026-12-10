@@ -50,7 +50,7 @@ export function linesForMonth(lines: LedgerLine[], monthIdx: number): LedgerLine
 
 const q = (s: string) => `"${String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
-export type AgentId = "overview" | "profile" | "books" | "financials" | "ads" | "compliance" | "registration" | "stock" | "calendar" | "answer";
+export type AgentId = "overview" | "profile" | "books" | "financials" | "ads" | "compliance" | "registration" | "stock" | "calendar" | "answer" | "library";
 
 export function classify(prompt: string): AgentId {
   const p = prompt.toLowerCase();

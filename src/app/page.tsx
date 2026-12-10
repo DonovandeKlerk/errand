@@ -8,7 +8,7 @@ import {
   Package, CalendarDays, Sparkles, ArrowRight, Check, AlertTriangle, RefreshCw, Link2, Unlink, Image as ImageIcon,
 } from "lucide-react";
 import { library } from "@/lib/errand-library";
-import { programFor, classify, ledgerCSV, DEMO_PROFILE, SEED_LEDGER, DEMO_STOCK, monthLabel, type BusinessProfile, type LedgerLine, type AgentId, type ProgramOpts } from "@/lib/programs";
+import { programFor, classify, ledgerCSV, formatMoney, DEMO_PROFILE, SEED_LEDGER, DEMO_STOCK, monthLabel, type BusinessProfile, type LedgerLine, type AgentId, type ProgramOpts } from "@/lib/programs";
 import { parseBankCSV, parseICS, parseEmails, type ImportedData } from "@/lib/importers";
 /* PDF library is lazy-loaded at each download site (route-level code splitting). */
 const loadPdf = () => import("@/lib/pdf");
@@ -350,6 +350,7 @@ export default function Page() {
     import("@/lib/supabase").then((m) => void m.mirrorProfileToSupabase(p)).catch(() => {});
   };
 
+  const invalidateScreens = () => { void (async () => { try { const { idbClearScreens } = await import("@/lib/idb"); await idbClearScreens(); } catch { /* hash guard still applies */ } })(); };
   const resultEvent = (id: string, ok: boolean) => window.dispatchEvent(new CustomEvent("errand-action-result", { detail: { id, ok } }));
 
   const succeed = (id: string, msg: string) => { resultEvent(id, true); setStatus({ tone: "success", msg }); notify(msg); };
@@ -369,7 +370,7 @@ export default function Page() {
     } catch (e) { fail("connect-google", e instanceof Error ? e.message : "Google fetch failed."); }
   }
 
-  const goAgent = (a: (typeof AGENTS)[number]) => { setActive(a.id); setThreadMode(false); setDone([]); store.set(store.keys.done, []); setShowDone(false); setStatus(null); void run(a.prompt, profile || undefined, undefined, undefined, undefined, { screenId: a.id }); };
+  const goAgent = (a: (typeof AGENTS)[number]) => { if (a.id === "ads") setAdsTab("create"); setActive(a.id); setThreadMode(false); setDone([]); store.set(store.keys.done, []); setShowDone(false); setStatus(null); void run(a.prompt, profile || undefined, undefined, undefined, undefined, { screenId: a.id }); };
 
   // ---- errand-action handler: every branch resolves loading -> success-on-screen or error+retry ----
   useEffect(() => {
@@ -420,7 +421,7 @@ export default function Page() {
           else setStatus({ tone: "success", msg: `${d.label}: ${d.status} — saved.` });
         } else if (id === "review-accept" && d.label) {
           const key = d.label.includes("Corner") ? "Corner Store cash slip" : "Neighbour payment";
-          const next = [...new Set([...reviews, key])]; setReviews(next); store.set(store.keys.reviews, next);
+          const next = [...new Set([...reviews, key])]; setReviews(next); store.set(store.keys.reviews, next); invalidateScreens();
           // book it: add matching ledger line for corner store
           let exNext = extra;
           if (key === "Corner Store cash slip") {
@@ -505,7 +506,7 @@ export default function Page() {
           } else succeed(id, `Filed: ${d.fileName} (preview saved).`);
         } else if (id.startsWith("goto-")) {
           const target = AGENTS.find((a) => a.id === id.replace("goto-", ""));
-          if (target) { setActive(target.id); setThreadMode(false); resultEvent(id, true); void run(target.prompt, profile || undefined, undefined, undefined, undefined, { screenId: target.id }); }
+          if (target) { if (target.id === "ads") setAdsTab("create"); setActive(target.id); setThreadMode(false); setDone([]); store.set(store.keys.done, []); setShowDone(false); setStatus(null); resultEvent(id, true); void run(target.prompt, profile || undefined, undefined, undefined, undefined, { screenId: target.id }); }
         } else { resultEvent(id, true); }
       } catch (err) {
         window.dispatchEvent(new CustomEvent("errand-logos", { detail: { busy: false } }));
@@ -564,15 +565,25 @@ export default function Page() {
 
   const buildRegistration = async () => {
     if (!/^https?:\/\//.test(regUrl)) { setStatus({ tone: "error", msg: "Paste a full registry URL starting with https:// (e.g. the CIPC eServices page)." }); return; }
-    setStatus({ tone: "loading", msg: "Fetching the registry page and building steps…" });
+    const phases = ["1/4 Fetching the registry page…", "2/4 Reading the page for registration steps…", "3/4 Preparing your steps from your profile…", "4/4 Saving steps…"];
+    setStatus({ tone: "loading", msg: phases[0] });
+    let phaseIdx = 0;
+    const phaseTimer = setInterval(() => { phaseIdx = Math.min(phases.length - 1, phaseIdx + 1); setStatus({ tone: "loading", msg: phases[phaseIdx] }); }, 2500);
+    const ctrl = new AbortController(); const cap = setTimeout(() => ctrl.abort(), 10000);
     try {
-      const r = await fetch("/api/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: regUrl, profile }) });
+      const r = await fetch("/api/register", { method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal, body: JSON.stringify({ url: regUrl, profile }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `Fetch failed (${r.status}).`);
       setRegSteps(j.steps); store.set(store.keys.regSteps, j.steps);
-      succeed("register", `Steps built from ${regUrl} — pre-filled from your profile. You submit/pay on the official site.`);
+      succeed("register", `Steps built from ${regUrl}${j.cached ? " (cached)" : ""} — pre-filled from your profile. You submit/pay on the official site.`);
       runLocal("Guide me through company registration", profile!, extra, imported, optsFor({ regSteps: j.steps }));
-    } catch (e) { setStatus({ tone: "error", msg: e instanceof Error ? e.message : "Could not build steps.", retry: () => void buildRegistration() }); }
+    } catch (e) {
+      const timedOut = e instanceof DOMException && e.name === "AbortError";
+      if (regSteps.length) { succeed("register", "Registry took too long — showing your saved steps."); runLocal("Guide me through company registration", profile!, extra, imported, optsFor({ regSteps })); }
+      else setStatus({ tone: "error", msg: timedOut ? "Registry took over 10s — tap Build again; prepared steps will show meanwhile." : e instanceof Error ? e.message : "Could not build steps.", retry: () => void buildRegistration() });
+      if (!timedOut && regSteps.length) { /* cached shown above */ }
+      else if (!timedOut && !regSteps.length) { runLocal("Guide me through company registration", profile!, extra, imported, optsFor()); }
+    } finally { clearTimeout(cap); clearInterval(phaseTimer); }
   };
 
   const resetProfile = () => {
@@ -644,8 +655,8 @@ export default function Page() {
               <span style={{ display: "grid", placeItems: "center", color: active === a.id ? "#fff" : "#737373" }}>{a.icon}</span><span className="side-label">{a.label}</span>
             </button>
           ))}
-          <button aria-label="Product Library" onClick={() => { setActive("ads"); setAdsTab("library"); }} style={{ display: "flex", alignItems: "center", gap: 11, textAlign: "left", border: 0, borderRadius: 12, padding: "10px 12px", fontSize: 14, whiteSpace: "nowrap", fontWeight: active === "ads" && adsTab === "library" ? 800 : 600, cursor: "pointer", background: active === "ads" && adsTab === "library" ? "#171717" : "transparent", color: active === "ads" && adsTab === "library" ? "#fff" : "#404040" }}>
-            <span style={{ display: "grid", placeItems: "center", color: active === "ads" && adsTab === "library" ? "#fff" : "#737373" }}><ImageIcon size={17} /></span><span className="side-label">Product Library</span>
+          <button aria-label="Product Library" onClick={() => { setActive("library"); setAdsTab("library"); setThreadMode(false); setProgram(""); setStatus(null); setDone([]); store.set(store.keys.done, []); setShowDone(false); }} style={{ display: "flex", alignItems: "center", gap: 11, textAlign: "left", border: 0, borderRadius: 12, padding: "10px 12px", fontSize: 14, whiteSpace: "nowrap", fontWeight: active === "library" ? 800 : 600, cursor: "pointer", background: active === "library" ? "#171717" : "transparent", color: active === "library" ? "#fff" : "#404040" }}>
+            <span style={{ display: "grid", placeItems: "center", color: active === "library" ? "#fff" : "#737373" }}><ImageIcon size={17} /></span><span className="side-label">Product Library</span>
           </button>
           <div className="side-foot" style={{ marginTop: "auto" }}>
             <div style={{ display: "grid", gap: 8 }}>
@@ -716,7 +727,7 @@ export default function Page() {
                 <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Par level<input aria-label="Stock par level" type="number" value={stockForm.par} onChange={(e) => setStockForm({ ...stockForm, par: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, width: 90 }} /></label>
                 <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>On hand<input aria-label="Stock on hand" type="number" value={stockForm.qty} onChange={(e) => setStockForm({ ...stockForm, qty: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, width: 90 }} /></label>
                 <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Cost (R)<input aria-label="Stock cost" type="number" value={stockForm.cost} onChange={(e) => setStockForm({ ...stockForm, cost: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, width: 100 }} /></label>
-                <button aria-label="Add stock item" onClick={() => { if (!stockForm.name.trim()) { setStatus({ tone: "error", msg: "Give the stock item a name first." }); return; } const item = { name: stockForm.unit.trim() && !stockForm.name.includes(stockForm.unit.trim()) ? `${stockForm.name.trim()} (${stockForm.unit.trim()})` : stockForm.name.trim(), qty: Math.max(0, Number(stockForm.qty) || 0), par: Math.max(0, Number(stockForm.par) || 0), unit: Math.max(0, Number(stockForm.cost) || 0) }; const next = [...userStock, item]; setUserStock(next); store.set("errand-stock-user", next); setStockForm({ name: "", unit: "", par: "5", qty: "0", cost: "" }); setStatus({ tone: "success", msg: `${item.name} added — Restock to par updated above.` }); runLocal("Low stock levels and reorder", profile, extra, imported, optsFor({ stockItems: next })); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "10px 18px", fontSize: 13.5, fontWeight: 800, cursor: "pointer" }}>Add item</button>
+                <button aria-label="Add stock item" onClick={() => { if (!stockForm.name.trim()) { setStatus({ tone: "error", msg: "Give the stock item a name first." }); return; } const item = { name: stockForm.unit.trim() && !stockForm.name.includes(stockForm.unit.trim()) ? `${stockForm.name.trim()} (${stockForm.unit.trim()})` : stockForm.name.trim(), qty: Math.max(0, Number(stockForm.qty) || 0), par: Math.max(0, Number(stockForm.par) || 0), unit: Math.max(0, Number(stockForm.cost) || 0) }; const next = [...userStock, item]; setUserStock(next); store.set("errand-stock-user", next); invalidateScreens(); setStockForm({ name: "", unit: "", par: "5", qty: "0", cost: "" }); setStatus({ tone: "success", msg: `${item.name} added — Restock to par updated above.` }); runLocal("Low stock levels and reorder", profile, extra, imported, optsFor({ stockItems: next })); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "10px 18px", fontSize: 13.5, fontWeight: 800, cursor: "pointer" }}>Add item</button>
               </div>
             </div>
           )}
@@ -726,10 +737,10 @@ export default function Page() {
               <b style={{ fontSize: 15 }}>Add event</b>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "end" }}>
                 <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Title<input aria-label="Event title" value={eventForm.title} onChange={(e) => setEventForm({ ...eventForm, title: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, minWidth: 170 }} /></label>
-                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Date<input aria-label="Event date" type="date" value={eventForm.date} onChange={(e) => setEventForm({ ...eventForm, date: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600 }} /></label>
+                <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Date<input aria-label="Event date" type="date" min="2025-01-01" max="2030-12-31" value={eventForm.date} onChange={(e) => setEventForm({ ...eventForm, date: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600 }} /></label>
                 <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Time<input aria-label="Event time" type="time" value={eventForm.time} onChange={(e) => setEventForm({ ...eventForm, time: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600 }} /></label>
                 <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Notes<input aria-label="Event notes" value={eventForm.notes} onChange={(e) => setEventForm({ ...eventForm, notes: e.target.value })} style={{ border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, minWidth: 140 }} /></label>
-                <button aria-label="Add event" onClick={() => { if (!eventForm.title.trim() || !eventForm.date) { setStatus({ tone: "error", msg: "Give the event a title and a date." }); return; } const d = new Date(`${eventForm.date}T${eventForm.time || "09:00"}`); const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]; const MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]; const when = `${WD[d.getDay()]} ${d.getDate()} ${MO[d.getMonth()]} · ${eventForm.time || "09:00"}`; const ev = { title: eventForm.title.trim(), when, notes: eventForm.notes.trim() || undefined }; const next = [...userEvents, ev]; setUserEvents(next); store.set("errand-events-user", next); setEventForm({ title: "", date: "", time: "09:00", notes: "" }); setStatus({ tone: "success", msg: `Event added: ${ev.title} — ${when}. Saved on this device.` }); runLocal("Show my calendar week and market day", profile, extra, imported, optsFor({ userEvents: next })); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "10px 18px", fontSize: 13.5, fontWeight: 800, cursor: "pointer" }}>Add event</button>
+                <button aria-label="Add event" onClick={() => { if (!eventForm.title.trim() || !eventForm.date) { setStatus({ tone: "error", msg: "Give the event a title and a date." }); return; } const yr = Number(eventForm.date.slice(0, 4)); if (!yr || yr < 2025 || yr > 2030 || Number.isNaN(Date.parse(eventForm.date))) { setStatus({ tone: "error", msg: "Choose a date with a year between 2025 and 2030 (use the calendar picker)." }); return; } const d = new Date(`${eventForm.date}T${eventForm.time || "09:00"}`); const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]; const MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]; const when = `${WD[d.getDay()]} ${d.getDate()} ${MO[d.getMonth()]} · ${eventForm.time || "09:00"}`; const ev = { title: eventForm.title.trim(), when, notes: eventForm.notes.trim() || undefined }; const next = [...userEvents, ev]; setUserEvents(next); store.set("errand-events-user", next); setEventForm({ title: "", date: "", time: "09:00", notes: "" }); setStatus({ tone: "success", msg: `Event added: ${ev.title} — ${when}. Saved on this device.` }); runLocal("Show my calendar week and market day", profile, extra, imported, optsFor({ userEvents: next })); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "10px 18px", fontSize: 13.5, fontWeight: 800, cursor: "pointer" }}>Add event</button>
               </div>
             </div>
           )}
@@ -774,11 +785,11 @@ export default function Page() {
             </div>
           )}
 
-          {active === "ads" && (
+          {(active === "ads" || active === "library") && (
             <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "16px 18px", marginBottom: 14 }}>
               <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
                 <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                  <button aria-label="Create ads tab" onClick={() => setAdsTab("create")} style={{ border: "1px solid #171717", background: adsTab === "create" ? "#171717" : "#fff", color: adsTab === "create" ? "#fff" : "#171717", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Create ads</button>
+                  <button aria-label="Create ads tab" onClick={() => { setAdsTab("create"); setActive("ads"); }} style={{ border: "1px solid #171717", background: adsTab === "create" ? "#171717" : "#fff", color: adsTab === "create" ? "#fff" : "#171717", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Create ads</button>
                   <button aria-label="Product Library tab" onClick={() => setAdsTab("library")} style={{ border: "1px solid #171717", background: adsTab === "library" ? "#171717" : "#fff", color: adsTab === "library" ? "#fff" : "#171717", borderRadius: 999, padding: "8px 15px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Product Library</button>
                 </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -893,7 +904,7 @@ export default function Page() {
               <div style={{ overflowX: "auto", marginTop: 10 }}>
                 <table style={{ borderCollapse: "collapse", fontSize: 13, width: "100%" }}>
                   <thead><tr>{["Date", "Description", "Category", "Direction", "Amount", "Conf"].map((h) => <th key={h} style={{ textAlign: "left", padding: "6px 8px", borderBottom: "1px solid #e5e5e5", color: "#737373" }}>{h}</th>)}</tr></thead>
-                  <tbody>{pendingLines.map((l, i) => <tr key={i}>{[l.date, l.desc, l.category, l.dir, `${profile.currency}${l.amount}`, `${l.conf}%`].map((c, j) => <td key={j} style={{ padding: "6px 8px", borderBottom: "1px solid #f5f5f5" }}>{c}</td>)}</tr>)}</tbody>
+                  <tbody>{pendingLines.map((l, i) => <tr key={i}>{[l.date, l.desc, l.category, l.dir, formatMoney(l.amount, profile.currency), `${l.conf}%`].map((c, j) => <td key={j} style={{ padding: "6px 8px", borderBottom: "1px solid #f5f5f5" }}>{c}</td>)}</tr>)}</tbody>
                 </table>
               </div>
               <div style={{ display: "flex", gap: 8, marginTop: 12 }}>

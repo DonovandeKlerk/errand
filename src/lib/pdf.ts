@@ -1,6 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import type { BusinessProfile, LedgerLine } from "./programs";
-import { SEED_LEDGER } from "./programs";
+import { SEED_LEDGER, formatMoney, linesForMonth, monthLabel } from "./programs";
 
 function hex(c: string) {
   const m = c.replace("#", "");
@@ -42,8 +42,8 @@ async function baseDoc(p: BusinessProfile, title: string) {
 }
 
 export async function downloadStatement(p: BusinessProfile, extra: LedgerLine[]) {
-  const { doc, page, font, bold } = await baseDoc(p, "Income statement — November");
-  const lines = [...extra, ...SEED_LEDGER];
+  const { doc, page, font, bold } = await baseDoc(p, `Income statement — ${monthLabel()}`);
+  const lines = linesForMonth([...extra, ...SEED_LEDGER], new Date().getMonth());
   const inc = lines.filter((l) => l.dir === "in").reduce((s, l) => s + l.amount, 0);
   const by = (c: string) => lines.filter((l) => l.category === c && l.dir === "out").reduce((s, l) => s + l.amount, 0);
   const rows: [string, number, boolean][] = [
@@ -56,10 +56,20 @@ export async function downloadStatement(p: BusinessProfile, extra: LedgerLine[])
   let y = 842 - 196;
   for (const [label, amt, isTotal] of rows) {
     page.drawText(label, { x: 42, y, size: 12, font: isTotal ? bold : font, color: rgb(0.15, 0.15, 0.15) });
-    const val = `${p.currency}${fmt(amt)}`;
+    const val = formatMoney(amt, p.currency, isTotal);
     page.drawText(val, { x: 553 - font.widthOfTextAtSize(val, 12), y, size: 12, font: isTotal ? bold : font, color: rgb(0.15, 0.15, 0.15) });
     if (isTotal) page.drawLine({ start: { x: 42, y: y - 8 }, end: { x: 553, y: y - 8 }, thickness: 1.6, color: rgb(0.09, 0.09, 0.09) });
     y -= 26;
+  }
+  y -= 14;
+  const budgetCats: [string, number][] = [["Stock", by("Stock")], ["Packaging", by("Packaging")], ["Market fees", by("Market fees")], ["Transport", by("Transport")], ["Bank fees", by("Bank fees")]];
+  page.drawText(`Budget — ${monthLabel(1)}`, { x: 42, y, size: 13, font: bold, color: rgb(0.09, 0.09, 0.09) }); y -= 24;
+  for (const [label, actual] of budgetCats) {
+    const v = actual > 0 ? Math.round(actual * 1.1) : 150;
+    page.drawText(label, { x: 42, y, size: 11.5, font, color: rgb(0.15, 0.15, 0.15) });
+    const val = formatMoney(v, p.currency);
+    page.drawText(val, { x: 553 - font.widthOfTextAtSize(val, 11.5), y, size: 11.5, font, color: rgb(0.15, 0.15, 0.15) });
+    y -= 22;
   }
   page.drawText(`Registration ${p.regNo} · Tax ${p.taxNo} · VAT ${p.vatNo}`, { x: 42, y: y - 18, size: 9.5, font, color: rgb(0.5, 0.5, 0.5) });
   download(await doc.save(), `${slug(p.name)}-income-statement.pdf`);
@@ -104,8 +114,8 @@ export async function downloadPurchaseOrder(p: BusinessProfile, itemLabel: strin
   row("", "");
   row("Item", item, true);
   row("Quantity", `${qty} units`);
-  row("Unit price", `${p.currency}${unitPrice}`);
-  row("Estimated total", `${p.currency}${qty * unitPrice}`, true);
+  row("Unit price", formatMoney(unitPrice, p.currency));
+  row("Estimated total", formatMoney(qty * unitPrice, p.currency), true);
   row("", "");
   row("Ordered by", `${p.ownerName} · ${p.name}`);
   row("Contact", p.ownerContact);
