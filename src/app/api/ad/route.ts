@@ -53,7 +53,7 @@ export async function POST(req: Request) {
         clean = raw;
       } else if (mode === "real" && prodImg) {
         // Mode A: background scene ONLY (no product, no text), then composite the real cutout on top.
-        prompt = promptOverride || `Empty rustic market stall scene for an advertisement background (${size.label}): wooden table in the lower foreground with clear empty space in the centre, empty space in the top third, no objects, no text, market stalls softly blurred behind, ${variants[i % variants.length]}. Absolutely no product, no food, no people holding products, and no text, letters, signs or labels anywhere.`;
+        prompt = promptOverride || `Empty rustic market stall scene for an advertisement background (${size.label}): wooden table in the lower foreground with clear empty space in the centre, empty space in the top third, completely blank unmarked crates and blank hanging signs with no writing on them, no people, market stalls softly blurred behind, ${variants[i % variants.length]}. Absolutely no product, no food, no printed, stencilled or painted lettering on any surface, and no text, letters, signs with writing, labels or watermark anywhere.`;
         const bg = await generateImage(prompt, { model: MODELS.logo, mode: "scene", width: size.w, height: size.h, onLog: (l) => genLog.push(l) });
         const comp = await compositeProductWithBox(bg, prodImg, { width: size.w, height: size.h, footerH });
         clean = comp.dataUrl; avoidBox = comp.bbox;
