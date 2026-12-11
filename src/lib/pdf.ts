@@ -243,81 +243,129 @@ export async function fillPdfForm(p: BusinessProfile, source: Uint8Array, fileNa
   const rules: [RegExp, string][] = [
     [/identity\s*(number|no\.?)/i, p.ownerId || ""],
     [/surname/i, surname],
-    [/name of business|business name/i, p.name],
-    [/trading name/i, p.tradingName || ""],
-    [/certificate of acceptability no/i, p.extra["Health certificate no."] || ""],
-    [/business licen[cs]e no/i, p.regNo || ""],
+    [/first\s*names?/i, firstNames],
     [/valid business licen[cs]e/i, p.regNo ? "Yes" : ""],
+    [/business licen[cs]e\s*(no|number)/i, p.regNo || ""],
+    [/certificate of acceptability\s*(no|number)/i, p.extra["Health certificate no."] || ""],
+    [/trading name/i, p.tradingName || p.name],
+    [/name of business|business name|company name|name of (the )?business/i, p.name],
+    [/registration\s*(no|number)|company reg/i, p.regNo || ""],
+    [/tax\s*(no|number|reference)/i, p.taxNo || ""],
+    [/vat\s*(no|number)/i, p.vatNo || ""],
     [/residential address/i, p.address],
     [/postal address|mailing address/i, p.address],
-    [/name of (the )?(event )?organiser|event organiser/i, p.ownerName],
-    [/(contact details.*)?\bcell\b/i, p.ownerContact || ""],
-    [/^landline|^telephone|^tel\b/i, ""],
+    [/business address/i, p.address],
+    [/^address\s*:?$/i, p.address],
+    [/name of (the )?(event )?organiser|event organiser name|organiser'?s? name/i, p.ownerName],
+    [/name of applicant|applicant'?s? name|owner'?s? name|name of owner|proprietor/i, p.ownerName],
+    [/\bcell\b|mobile/i, p.ownerContact || ""],
+    [/phone|telephone|contact (number|no)/i, p.ownerContact || ""],
     [/e-?mail/i, p.extra["Email"] || ""],
-    [/registration (no|number)|company reg/i, p.regNo || ""],
-    [/tax (no|number)/i, p.taxNo || ""],
-    [/vat (no|number)/i, p.vatNo || ""],
-    [/^name\s*:?$/i, firstNames],
     [/full name/i, p.ownerName],
+    [/^name\s*:?$/i, firstNames],
   ];
-  const matchValue = (text: string): string => {
-    if (!text || text.length > 70 || /permit must be issued|undersigned|consent letter|letter from|copy of/i.test(text)) return "";
-    for (const [re, v] of rules) if (v && re.test(text)) return v;
-    return "";
+  const labelLike = (t: string) => {
+    const s = t.trim();
+    return /[:?]$/.test(s) || rules.some(([re, v]) => v && re.test(s));
+  };
+  // A span is a fillable label only if it is not prose, not a blocked field
+  // (landline/fax), and not already filled (no value-like neighbour to its right).
+  const matchSpan = (text: string, nextSpanText: string | null, gapToNext: number): { v: string; ri: number } | null => {
+    const t = text.trim();
+    if (!t || t.length > 70) return null;
+    if (/^[a-z]/.test(t) && t.length > 25) return null; // sentence continuation, not a label
+    if (/permit must be issued|undersigned|consent letter|letter from|copy of|supporting documents/i.test(t)) return null;
+    if (/landline|\bfax\b/i.test(t)) return null;
+    if (nextSpanText !== null && gapToNext < 90 && !labelLike(nextSpanText)) return null;
+    for (let i = 0; i < rules.length; i++) {
+      const [re, v] = rules[i];
+      if (v && re.test(t)) return { v, ri: i };
+    }
+    return null;
   };
   let filled = 0;
-  // 1) Real form fields
+  // 1) Real AcroForm fields
   try {
     const form = doc.getForm();
     for (const field of form.getFields()) {
-      const v = matchValue(field.getName().replace(/[_-]+/g, " "));
-      if (!v) continue;
+      const m = matchSpan(field.getName().replace(/[_-]+/g, " "), null, 999);
+      if (!m) continue;
       try {
-        const t = field.constructor.name === "PDFTextField" ? field as unknown as { setText: (s: string) => void } : null;
-        if (t && typeof t.setText === "function") { t.setText(pdfSafe(v)); filled++; }
+        const t = field.constructor.name === "PDFTextField" ? (field as unknown as { setText: (s: string) => void }) : null;
+        if (t && typeof t.setText === "function") { t.setText(pdfSafe(m.v)); filled++; }
       } catch { /* try next */ }
     }
     if (filled) form.updateFieldAppearances(font);
   } catch { /* no AcroForm — overlay route below */ }
-  // 2) Flat form overlay: locate labels, write values next to them
+  // 2) Flat form overlay: group spans into lines, match labels, write values
+  //    only into blank space (right of label, right of its continuation line,
+  //    or below it) — never over printed text.
   if (!filled) {
     const pdfjs = await import("pdfjs-dist");
-    (pdfjs as unknown as { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc =
-      `https://cdn.jsdelivr.net/npm/pdfjs-dist@${(pdfjs as unknown as { version: string }).version}/build/pdf.worker.min.mjs`;
+    const P = pdfjs as unknown as {
+      GlobalWorkerOptions: { workerSrc: string };
+      Util: { transform: (a: number[], b: number[]) => number[] };
+      version: string;
+    };
+    P.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${P.version}/build/pdf.worker.min.mjs`;
     const pdf = await pdfjs.getDocument({ data: source.slice() }).promise;
+    interface Span { text: string; x0: number; x1: number; base: number; h: number }
     for (let pn = 1; pn <= pdf.numPages; pn++) {
       const page = await pdf.getPage(pn);
       const viewport = page.getViewport({ scale: 1 });
       const tc = await page.getTextContent();
-      const items = (tc.items as unknown as { str: string; transform: number[]; width: number }[])
-        .filter((it) => it.str && it.str.trim())
-        .map((it) => ({ text: it.str, x: it.transform[4], yTop: it.transform[5], w: it.width || 0 }));
-      const used = new Set<string>();
+      const items = tc.items as unknown as { str: string; transform: number[]; width: number; height: number }[];
+      const spans: Span[] = [];
+      for (const it of items) {
+        if (!it.str || !it.str.trim()) continue;
+        if (Math.abs(it.transform[1]) > 0.01 || Math.abs(it.transform[2]) > 0.01) continue; // rotated text
+        const t = P.Util.transform(viewport.transform, it.transform); // viewport coords, origin top-left
+        const x0 = t[4];
+        spans.push({ text: it.str, x0, x1: x0 + (it.width || 0), base: viewport.height - t[5], h: it.height || 10 });
+      }
+      const sorted = [...spans].sort((a, b) => b.base - a.base || a.x0 - b.x0);
+      const lines: { base: number; h: number; spans: Span[] }[] = [];
+      for (const s of sorted) {
+        let L = lines.find((l) => Math.abs(l.base - s.base) <= Math.max(2, 0.35 * Math.max(l.h, s.h)));
+        if (!L) { L = { base: s.base, h: s.h, spans: [] }; lines.push(L); }
+        L.spans.push(s);
+      }
+      lines.forEach((l) => l.spans.sort((a, b) => a.x0 - b.x0));
+      const rects = spans.map((s) => ({ x0: s.x0 - 2, x1: s.x1 + 2, y0: s.base - 0.28 * s.h, y1: s.base + 0.85 * s.h }));
       const pdfPage = doc.getPage(pn - 1);
       if (!pdfPage) continue;
       const pageW = pdfPage.getWidth(), pageH = pdfPage.getHeight();
-      for (const it of items) {
-        const val = matchValue(it.text);
-        if (!val) continue;
-        const key = it.text.trim().toLowerCase() + "|" + val;
-        if (used.has(key)) continue;
-        used.add(key);
-        const fs = 10.5;
-        const safeVal = pdfSafe(val);
-        const vw = font.widthOfTextAtSize(safeVal, fs);
-        const baseline = it.yTop; // pdf.js item transform[5] is PDF bottom-origin baseline
-        const hitsText = (x: number, yBase: number) => items.some((o) => o !== it && x < o.x + o.w + 4 && x + vw > o.x - 4 && yBase > o.yTop - fs - 3 && yBase - fs < o.yTop + 3);
-        let vx = it.x + it.w + 14, vy = baseline;
-        if (vx + vw > pageW - 24 || hitsText(vx, vy)) {
-          const bx = it.x, by = baseline - (fs + 5);
-          if (by < 26 || hitsText(bx, by)) continue; // no clean space — leave blank rather than scribble over the form
-          vx = bx; vy = by;
+      const hitsText = (x: number, yBase: number, vw: number, fs: number, exclude: Span) =>
+        rects.some((r, i) => spans[i] !== exclude && x < r.x1 && x + vw > r.x0 && yBase - 0.25 * fs < r.y1 && yBase + 0.85 * fs > r.y0);
+      const used = new Set<string>();
+      for (const line of lines) {
+        for (const span of line.spans) {
+          const nextSpan = line.spans.filter((o) => o !== span && o.x0 >= span.x1 - 1).sort((a, b) => a.x0 - b.x0)[0] || null;
+          const m = matchSpan(span.text, nextSpan ? nextSpan.text : null, nextSpan ? nextSpan.x0 - span.x1 : 999);
+          if (!m) continue;
+          const key = `${m.ri}|${m.v}`;
+          if (used.has(key)) continue;
+          const safeVal = pdfSafe(m.v);
+          let fs = Math.min(11.5, Math.max(8.5, span.h * 1.05));
+          let vw = font.widthOfTextAtSize(safeVal, fs);
+          const slotRight = nextSpan ? nextSpan.x0 - 6 : pageW - 18;
+          while (vw > slotRight - (span.x1 + 8) && fs > 7.5) { fs -= 0.5; vw = font.widthOfTextAtSize(safeVal, fs); }
+          const contLine = lines.find((l) => l !== line && span.base - l.base > 0.6 * span.h && span.base - l.base < 2.4 * span.h);
+          const cont = contLine ? contLine.spans.find((o) => Math.abs(o.x0 - span.x0) < 8 && (/^\(/.test(o.text.trim()) || /^[a-z]/.test(o.text.trim()))) : null;
+          const candidates: { x: number; y: number }[] = [];
+          if (cont) candidates.push({ x: cont.x1 + 8, y: cont.base });
+          candidates.push({ x: span.x1 + 8, y: span.base });
+          candidates.push({ x: span.x0, y: span.base - (fs + 5) });
+          for (const c of candidates) {
+            if (c.x + vw > pageW - 18 || c.y < 20 || c.y > pageH - 10) continue;
+            if (hitsText(c.x, c.y, vw, fs, span)) continue;
+            pdfPage.drawText(safeVal, { x: c.x, y: c.y, size: fs, font, color: pen });
+            used.add(key);
+            filled++;
+            break;
+          }
         }
-        if (vy < 26) continue;
-        pdfPage.drawText(safeVal, { x: vx, y: vy, size: fs, font, color: pen });
-        filled++;
       }
-      void viewport; void pageH;
     }
   }
   // Honest stamp on page 1 margin
@@ -325,8 +373,8 @@ export async function fillPdfForm(p: BusinessProfile, source: Uint8Array, fileNa
     const first = doc.getPage(0);
     first.drawText(pdfSafe("Filled by Errand from your profile - check every field, then sign yourself."), { x: 36, y: 20, size: 8.5, font, color: rgb(0.45, 0.45, 0.45) });
   } catch { /* margin stamp optional */ }
-  const base = fileName.replace(/\.pdf$/i, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "form";
-  const outName = `${base}-filled.pdf`;
+  const baseName = fileName.replace(/\.pdf$/i, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "form";
+  const outName = `${baseName}-filled.pdf`;
   download(await doc.save(), outName);
   return { filled, mode: filled && source.length ? "your form, filled from profile" : "none", fileName: outName };
 }
