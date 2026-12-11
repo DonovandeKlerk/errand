@@ -409,7 +409,14 @@ export default function Page() {
     setStatus({ tone: "loading", msg: `Filling ${up.name} from your business details…` });
     const b64 = up.dataUrl.split(",")[1] || "";
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const r = await (await loadPdf()).fillPdfForm(p, bytes, up.name, clean);
+    let r: Awaited<ReturnType<typeof import("@/lib/pdf").fillPdfForm>>;
+    try {
+      r = await (await loadPdf()).fillPdfForm(p, bytes, up.name, clean);
+    } catch (e) {
+      console.error("[fill form]", e);
+      fail("fill-uploaded-form", `Filling hit a snag — your answers are saved to your profile. Tap Fill it in again to retry.`);
+      return;
+    }
     const savedNote = Object.keys(clean).length ? ` ${Object.keys(clean).length} new detail${Object.keys(clean).length === 1 ? "" : "s"} saved to your business profile for next time.` : "";
     if (r.filled > 0) succeed("fill-uploaded-form", `Filled ${r.filled} field${r.filled === 1 ? "" : "s"} on ${up.name} from your business details — downloaded as ${r.fileName}.${savedNote} Check every value, then sign it yourself.`);
     else succeed("fill-uploaded-form", `I couldn't match labels on ${up.name} to your details automatically — the original PDF is downloaded unchanged as ${r.fileName}. The permit preview above shows every value to copy in.`);

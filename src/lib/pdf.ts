@@ -274,6 +274,7 @@ export function valueForLabel(p: BusinessProfile, label: string): string | null 
   if (!t) return null;
   if (/landline|\bfax\b/i.test(t)) return null;
   if (/permit must be issued|undersigned|consent letter|letter from|copy of|supporting documents/i.test(t)) return null;
+  if (/^contact details\s*:?$/i.test(t)) return null;
   const key = normLabelKey(t);
   for (const [k, v] of Object.entries(p.extra || {})) {
     if (v && normLabelKey(k) === key) return v;
@@ -349,6 +350,10 @@ export async function analyzePdfForm(p: BusinessProfile, source: Uint8Array): Pr
         if (t === t.toUpperCase() && /[A-Z]/.test(t) && !/[:?]$/.test(t)) continue; // section heading
         if (/fill in annexure|please tick|tick the box/i.test(t)) continue;
         if (!/[:?.]$/.test(t) && !SEMANTIC_RE.test(t)) continue;
+        if (!/[:?]$/.test(t)) {
+          const contAbove = lines.some((l) => l !== line && span.base - l.base > 0.6 * span.h && span.base - l.base < 2.4 * span.h && l.spans.some((o) => Math.abs(o.x0 - span.x0) < 8));
+          if (contAbove) continue;
+        }
         const nextSpan = line.spans.filter((o) => o !== span && o.x0 >= span.x1 - 1).sort((a, b) => a.x0 - b.x0)[0] || null;
         if (nextSpan && nextSpan.x0 - span.x1 < 90 && !labelLike(nextSpan.text)) continue; // already filled
         const v = valueForLabel(p, t);
