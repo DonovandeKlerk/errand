@@ -382,17 +382,22 @@ async function pageVLines(doc: PDFDocument, page: ReturnType<PDFDocument["addPag
     const found = ctx.lookup(contents as never);
     if (found instanceof PDFStream) streams.push(found);
     else if (found instanceof PDFArray) found.asArray().forEach((r) => { const o = ctx.lookup(r); if (o instanceof PDFStream) streams.push(o); });
+    // Multiple content streams are one logical stream (PDF spec): decode all and
+    // tokenise the concatenation — resetting the CTM per stream corrupts coordinates
+    // when a stream boundary falls inside a q/cm block.
+    const parts: string[] = [];
     for (const st of streams) {
       const raw = st.getContents();
       const filter = st.dict.get(PDFName.of("Filter"))?.toString() ?? "";
-      let text: string;
-      if (!filter || filter.includes("FlateDecode")) {
-        try {
-          const ds = new DecompressionStream("deflate");
-          const buf = await new Response(new Blob([raw as BlobPart]).stream().pipeThrough(ds)).arrayBuffer();
-          text = new TextDecoder("latin1").decode(buf);
-        } catch { return out; }
-      } else return out;
+      if (filter && !filter.includes("FlateDecode")) continue;
+      try {
+        const ds = new DecompressionStream("deflate");
+        const buf = await new Response(new Blob([raw as BlobPart]).stream().pipeThrough(ds)).arrayBuffer();
+        parts.push(new TextDecoder("latin1").decode(buf));
+      } catch { continue; }
+    }
+    {
+      const text = parts.join("\n");
       const toks = text.match(/-?\d*\.?\d+|\/\S+|[A-Za-z'"*]+/g) ?? [];
       type M = [number, number, number, number, number, number];
       const mul = (a: M, b: M): M => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
