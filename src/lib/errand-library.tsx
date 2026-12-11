@@ -322,7 +322,7 @@ const DocumentUpload = defineComponent({
     const onFile = async (f: File) => {
       setBusy(true); setName(f.name);
       try {
-        if (f.type.startsWith("image/")) {
+        if (f.type.startsWith("image/") || f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
           const dataUrl = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsDataURL(f); });
           setPreview(dataUrl);
           fire({ id: "document-upload", fileName: f.name, label: props.label, dataUrl });
@@ -335,7 +335,7 @@ const DocumentUpload = defineComponent({
     return (
       <label style={{ display: "flex", alignItems: "center", gap: 13, background: "#fff", border: "1.5px dashed #d4d4d4", borderRadius: 16, padding: "14px 16px", cursor: "pointer" }}>
         {preview ? <img src={preview} alt="Upload preview" style={{ width: 52, height: 52, borderRadius: 12, objectFit: "cover", border: "1px solid #e5e5e5" }} /> : <span style={{ width: 40, height: 40, borderRadius: 12, background: "#f5f5f5", display: "grid", placeItems: "center" }}><Upload size={18} /></span>}
-        <span style={{ flex: 1 }}><b style={{ fontSize: 14.5 }}>{busy ? "Reading…" : name || props.label}</b><span style={{ display: "block", color: "#737373", fontSize: 12.5 }}>{preview ? "Preview loaded — parsing on the server next" : props.hint}</span></span>
+        <span style={{ flex: 1 }}><b style={{ fontSize: 14.5 }}>{busy ? "Reading…" : name || props.label}</b><span style={{ display: "block", color: "#737373", fontSize: 12.5 }}>{preview ? "Preview loaded — ready to fill or parse" : props.hint}</span></span>
         <input type="file" accept="image/*,.pdf,.csv,.ics,.txt,.eml" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; if (f) void onFile(f); e.target.value = ""; }} />
       </label>
     );

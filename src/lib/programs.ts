@@ -55,6 +55,7 @@ export type AgentId = "overview" | "profile" | "books" | "financials" | "ads" | 
 export function classify(prompt: string): AgentId {
   const p = prompt.toLowerCase();
   if (/(logo|profile|brand|business details|setup|onboard)/.test(p)) return "profile";
+  if (/(fill|complete)\s+(it|this|the form|in the form)|fill it in|complete (the|this) form/.test(p)) return "compliance";
   if (/(what did i (make|earn)|how much did i (make|earn)|last month|last month.*(make|earn|made)|earnings|did i make)/.test(p)) return "answer";
   if (/(financ|budget|income statement|profit|balance sheet|cash flow|trend|vat return)/.test(p)) return "financials";
   if (/(ledger|book|categor|bank|statement|receipt|slip|expense|spent|sales log)/.test(p)) return "books";
@@ -255,7 +256,7 @@ function adsProgram(p: BusinessProfile, batch = 0, productName?: string, neurons
 function complianceProgram(p: BusinessProfile, permits: Record<string, string> = {}): string {
   const missing = !p.extra["Municipality"];
   return [
-    `root = Stack("Permits & forms", "Likely paperwork for a market food stall — tracked in one checklist, filled from your profile.", [checks, form, preview, actions, verdict])`,
+    `root = Stack("Permits & forms", "Likely paperwork for a market food stall — tracked in one checklist, filled from your profile. Drop any PDF form here and Errand fills it.", [checks, form, preview, actions, verdict])`,
     `checks = Section("Likely needs for a market food stall", [c1, c2, c3, c4])`,
     `c1 = ComplianceItem("Vendor / stall permit", "Local municipality", ${q(permits["Vendor / stall permit"] || "in progress")}, "Kalk Bay market office")`,
     `c2 = ComplianceItem("Certificate of Acceptability (food)", "Municipal health dept", ${q(permits["Certificate of Acceptability (food)"] || "not started")}, "your kitchen is inspected")`,
@@ -269,10 +270,11 @@ function complianceProgram(p: BusinessProfile, permits: Record<string, string> =
     `f4 = FieldRow("Tax no.", ${q(p.taxNo || "")}, ${p.taxNo ? "false" : "true"})`,
     `f5 = FieldRow("Municipality", ${q(p.extra["Municipality"] || "")}, ${missing ? "true" : "false"})`,
     `f6 = FieldRow("Signature", "Sign here yourself", true)`,
-    `actions = Grid([da, du])`,
-    `da = ActionButton("Download filled PDF", "download-form", true)`,
-    `du = DocumentUpload("Drop any other PDF form", "We map its fields to your profile and fill it")`,
-    `verdict = Note("Verdict: everything except the signature is done. Attach: ID copy + kitchen photo. You sign, you submit.")`,
+    `actions = Section("Fill your own form", [da, df, du])`,
+    `da = ActionButton("Download filled vendor permit (PDF)", "download-form", false)`,
+    `df = ActionButton("Fill my dropped form from my profile", "fill-uploaded-form", true)`,
+    `du = DocumentUpload("Drop a PDF permit / application form", "Then tap Fill — values land beside each label, signature stays blank")`,
+    `verdict = Note("Verdict: drop any PDF form above, tap Fill, and Errand writes your profile details onto it. You check, sign and submit.")`,
   ].join("\n");
 }
 

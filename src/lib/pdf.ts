@@ -228,3 +228,101 @@ export async function downloadPurchaseOrder(p: BusinessProfile, itemLabel: strin
   download(await doc.save(), `errand-purchase-order.pdf`);
   return { qty, item };
 }
+
+/** Fill a user-supplied PDF form from the profile. Tries real AcroForm fields first;
+ *  for flat print-to-PDF forms, finds label text (via pdf.js) and writes the matching
+ *  profile value beside/below each label, in blue pen so the user can check it.
+ *  The original document is kept; signature areas are never touched. */
+export async function fillPdfForm(p: BusinessProfile, source: Uint8Array, fileName: string) {
+  const doc = await PDFDocument.load(source, { ignoreEncryption: true });
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const pen = rgb(0.08, 0.22, 0.62);
+  const parts = p.ownerName.trim().split(/\s+/).filter(Boolean);
+  const surname = parts.length > 1 ? parts[parts.length - 1] : "";
+  const firstNames = parts.length > 1 ? parts.slice(0, -1).join(" ") : p.ownerName;
+  const rules: [RegExp, string][] = [
+    [/identity\s*(number|no\.?)/i, p.ownerId || ""],
+    [/surname/i, surname],
+    [/name of business|business name/i, p.name],
+    [/trading name/i, p.tradingName || ""],
+    [/certificate of acceptability no/i, p.extra["Health certificate no."] || ""],
+    [/business licen[cs]e no/i, p.regNo || ""],
+    [/valid business licen[cs]e/i, p.regNo ? "Yes" : ""],
+    [/residential address/i, p.address],
+    [/postal address|mailing address/i, p.address],
+    [/name of (the )?(event )?organiser|event organiser/i, p.ownerName],
+    [/(contact details.*)?\bcell\b/i, p.ownerContact || ""],
+    [/^landline|^telephone|^tel\b/i, ""],
+    [/e-?mail/i, p.extra["Email"] || ""],
+    [/registration (no|number)|company reg/i, p.regNo || ""],
+    [/tax (no|number)/i, p.taxNo || ""],
+    [/vat (no|number)/i, p.vatNo || ""],
+    [/^name\s*:?$/i, firstNames],
+    [/full name/i, p.ownerName],
+  ];
+  const matchValue = (text: string): string => {
+    if (!text || text.length > 70 || /permit must be issued|undersigned/i.test(text)) return "";
+    for (const [re, v] of rules) if (v && re.test(text)) return v;
+    return "";
+  };
+  let filled = 0;
+  // 1) Real form fields
+  try {
+    const form = doc.getForm();
+    for (const field of form.getFields()) {
+      const v = matchValue(field.getName().replace(/[_-]+/g, " "));
+      if (!v) continue;
+      try {
+        const t = field.constructor.name === "PDFTextField" ? field as unknown as { setText: (s: string) => void } : null;
+        if (t && typeof t.setText === "function") { t.setText(pdfSafe(v)); filled++; }
+      } catch { /* try next */ }
+    }
+    if (filled) form.updateFieldAppearances(font);
+  } catch { /* no AcroForm — overlay route below */ }
+  // 2) Flat form overlay: locate labels, write values next to them
+  if (!filled) {
+    const pdfjs = await import("pdfjs-dist");
+    (pdfjs as unknown as { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc =
+      `https://cdn.jsdelivr.net/npm/pdfjs-dist@${(pdfjs as unknown as { version: string }).version}/build/pdf.worker.min.mjs`;
+    const pdf = await pdfjs.getDocument({ data: source.slice() }).promise;
+    for (let pn = 1; pn <= pdf.numPages; pn++) {
+      const page = await pdf.getPage(pn);
+      const viewport = page.getViewport({ scale: 1 });
+      const tc = await page.getTextContent();
+      const items = (tc.items as unknown as { str: string; transform: number[]; width: number }[])
+        .filter((it) => it.str && it.str.trim())
+        .map((it) => ({ text: it.str, x: it.transform[4], yTop: it.transform[5], w: it.width || 0 }));
+      const used = new Set<string>();
+      const pdfPage = doc.getPage(pn - 1);
+      if (!pdfPage) continue;
+      const pageW = pdfPage.getWidth(), pageH = pdfPage.getHeight();
+      for (const it of items) {
+        const val = matchValue(it.text);
+        if (!val) continue;
+        const key = it.text.trim().toLowerCase() + "|" + val;
+        if (used.has(key)) continue;
+        used.add(key);
+        const fs = 11;
+        const safeVal = pdfSafe(val);
+        const vw = font.widthOfTextAtSize(safeVal, fs);
+        const baseline = pageH - it.yTop;
+        let vx = it.x + it.w + 8, vy = baseline;
+        const nextOnLine = items.filter((o) => o !== it && Math.abs(o.yTop - it.yTop) < 4 && o.x > it.x + it.w).sort((a, b) => a.x - b.x)[0];
+        if (vx + vw > pageW - 28 || (nextOnLine && nextOnLine.x < vx + vw + 8)) { vx = it.x; vy = baseline - (fs + 5); }
+        if (vy < 26) continue;
+        pdfPage.drawText(safeVal, { x: vx, y: vy, size: fs, font, color: pen });
+        filled++;
+      }
+      void viewport;
+    }
+  }
+  // Honest stamp on page 1 margin
+  try {
+    const first = doc.getPage(0);
+    first.drawText(pdfSafe("Filled by Errand from your profile - check every field, then sign yourself."), { x: 36, y: 20, size: 8.5, font, color: rgb(0.45, 0.45, 0.45) });
+  } catch { /* margin stamp optional */ }
+  const base = fileName.replace(/\.pdf$/i, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "form";
+  const outName = `${base}-filled.pdf`;
+  download(await doc.save(), outName);
+  return { filled, mode: filled && source.length ? "your form, filled from profile" : "none", fileName: outName };
+}

@@ -102,6 +102,8 @@ export default function Page() {
   const [productName, setProductName] = useState("");
   const [generatedAds, setGeneratedAds] = useState<AdGen[]>([]);
   const [uploads, setUploads] = useState<{ name: string; preview?: string }[]>([]);
+  const [formUpload, setFormUpload] = useState<{ name: string; dataUrl: string } | null>(null);
+  const formUploadRef = useRef<{ name: string; dataUrl: string } | null>(null);
   const [pendingLines, setPendingLines] = useState<LedgerLine[]>([]);
   const [regSteps, setRegSteps] = useState<{ title: string; detail: string }[]>([]);
   const [regUrl, setRegUrl] = useState("");
@@ -170,6 +172,7 @@ export default function Page() {
     setProductPhoto(store.get(store.keys.productPhoto, ""));
     setGeneratedAds(store.get(store.keys.ads, []));
     setUploads(store.get(store.keys.uploads, []));
+    { const fu = store.get("errand-form-upload", null as { name: string; dataUrl: string } | null); if (fu?.dataUrl) { setFormUpload(fu); formUploadRef.current = fu; } }
     setRegSteps(store.get(store.keys.regSteps, []));
     setSelectedIds(store.get("errand-selected-products", []));
     setUserStock(store.get("errand-stock-user", []));
@@ -219,6 +222,12 @@ export default function Page() {
     const runId = ++runRef.current;
     setInput("");
     const exx = ex ?? extra, impx = imp ?? imported, optx = opts ?? optsFor();
+    if (/(fill|complete)\s+(it|this|the form|in the form)|fill it in|complete (the|this) form/i.test(prompt) && formUploadRef.current) {
+      setActive("compliance"); setThreadMode(false);
+      setProgram(programFor("Vendor permit application form", p, exx, impx, optx));
+      void fillUploadedForm().catch(() => {});
+      return;
+    }
     const local = programFor(prompt, p, exx, impx, optx);
     const hash = dataHash(p, exx, impx);
     // 1) Instant shell: built-in local screen renders synchronously — never blank.
@@ -386,6 +395,17 @@ export default function Page() {
   const resultEvent = (id: string, ok: boolean) => window.dispatchEvent(new CustomEvent("errand-action-result", { detail: { id, ok } }));
 
   const succeed = (id: string, msg: string) => { resultEvent(id, true); setStatus({ tone: "success", msg }); notify(msg); };
+
+  async function fillUploadedForm() {
+    const up = formUploadRef.current; const p = profile;
+    if (!up || !p) { fail("fill-uploaded-form", "Drop a PDF form in Permits & forms first — then tap Fill."); return; }
+    setStatus({ tone: "loading", msg: `Filling ${up.name} from your profile…` });
+    const b64 = up.dataUrl.split(",")[1] || "";
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const r = await (await loadPdf()).fillPdfForm(p, bytes, up.name);
+    if (r.filled > 0) succeed("fill-uploaded-form", `Filled ${r.filled} field${r.filled === 1 ? "" : "s"} on ${up.name} from your profile — downloaded as ${r.fileName}. Check every value, then sign it yourself.`);
+    else succeed("fill-uploaded-form", `I couldn't match labels on ${up.name} to your profile automatically — the original PDF is downloaded unchanged as ${r.fileName}. The permit preview above shows every value to copy in.`);
+  }
   const fail = (id: string, msg: string, retry?: () => void) => { resultEvent(id, false); setStatus({ tone: "error", msg, retry }); };
 
   async function loadGoogle() {
@@ -479,6 +499,8 @@ export default function Page() {
           setStatus({ tone: "loading", msg: "Building branded PDF…" });
           await (await loadPdf()).downloadStatement(profile, extra);
           succeed(id, `Income statement PDF downloaded for ${profile.name}.`);
+        } else if (id === "fill-uploaded-form") {
+          await fillUploadedForm();
         } else if (id === "download-form") {
           setStatus({ tone: "loading", msg: "Filling the permit PDF (signature left blank)…" });
           await (await loadPdf()).downloadFilledForm(profile);
@@ -533,7 +555,12 @@ export default function Page() {
           const ups = [{ name: d.fileName, preview: d.dataUrl && d.dataUrl.startsWith("data:image") ? d.dataUrl : undefined }, ...uploads].slice(0, 8);
           setUploads(ups); store.set(store.keys.uploads, ups.map((u) => ({ name: u.name, preview: u.preview && u.preview.length < 400000 ? u.preview : undefined })));
           setStatus({ tone: "loading", msg: `Reading ${d.fileName}…` });
-          if (d.dataUrl && d.dataUrl.startsWith("data:image")) {
+          if (d.dataUrl && d.dataUrl.startsWith("data:application/pdf")) {
+            const fu = { name: d.fileName, dataUrl: d.dataUrl };
+            setFormUpload(fu); formUploadRef.current = fu;
+            if (d.dataUrl.length < 3_000_000) store.set("errand-form-upload", fu);
+            succeed(id, `Form saved: ${d.fileName}. Tap "Fill my dropped form from my profile" — or just say "fill it in" — and I'll write your profile details onto it (signature stays blank).`);
+          } else if (d.dataUrl && d.dataUrl.startsWith("data:image")) {
             if (/product/i.test(d.label || "") || active === "ads") { setProductPhoto(d.dataUrl); store.set(store.keys.productPhoto, d.dataUrl.length < 1_500_000 ? d.dataUrl : ""); setProductName(d.fileName.replace(/\.[^.]+$/, "").replace(/[-_]/g, " ")); succeed(id, `Product photo saved with preview: ${d.fileName}. Tap "Generate 4 ads with AI" to use it.`); }
             else {
               const r = await timedFetch("/api/parse", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ dataUrl: d.dataUrl }) });
@@ -819,6 +846,12 @@ export default function Page() {
             </div>
           )}
 
+          {formUpload && (
+            <div style={{ border: "1px solid #171717", borderRadius: 14, padding: "12px 16px", margin: "10px 0", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 13.5 }}><b>Form ready to fill:</b> {formUpload.name}</span>
+              <button onClick={() => void fillUploadedForm().catch(() => {})} style={{ border: "1px solid #171717", background: "#171717", borderRadius: 999, padding: "9px 18px", fontWeight: 750, fontSize: 13.5, cursor: "pointer", color: "#fff" }}>Fill it in from my profile</button>
+            </div>
+          )}
           {uploads.length > 0 && (
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
               {uploads.map((u, i) => (
