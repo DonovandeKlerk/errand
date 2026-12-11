@@ -104,6 +104,9 @@ export default function Page() {
   const [uploads, setUploads] = useState<{ name: string; preview?: string }[]>([]);
   const [formUpload, setFormUpload] = useState<{ name: string; dataUrl: string } | null>(null);
   const formUploadRef = useRef<{ name: string; dataUrl: string } | null>(null);
+  const [formQuestions, setFormQuestions] = useState<import("@/lib/pdf").FormQuestion[] | null>(null);
+  const [formAnswers, setFormAnswers] = useState<Record<string, string>>({});
+  const qInp: React.CSSProperties = { width: "100%", boxSizing: "border-box", border: "1px solid #d4d4d4", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 600, marginTop: 6, display: "block" };
   const [pendingLines, setPendingLines] = useState<LedgerLine[]>([]);
   const [regSteps, setRegSteps] = useState<{ title: string; detail: string }[]>([]);
   const [regUrl, setRegUrl] = useState("");
@@ -225,7 +228,7 @@ export default function Page() {
     if (/(fill|complete)\s+(it|this|the form|in the form)|fill it in|complete (the|this) form/i.test(prompt) && formUploadRef.current) {
       setActive("compliance"); setThreadMode(false);
       setProgram(programFor("Vendor permit application form", p, exx, impx, optx));
-      void fillUploadedForm().catch(() => {});
+      void startFill().catch(() => {});
       return;
     }
     const local = programFor(prompt, p, exx, impx, optx);
@@ -396,15 +399,37 @@ export default function Page() {
 
   const succeed = (id: string, msg: string) => { resultEvent(id, true); setStatus({ tone: "success", msg }); notify(msg); };
 
-  async function fillUploadedForm() {
-    const up = formUploadRef.current; const p = profile;
-    if (!up || !p) { fail("fill-uploaded-form", "Drop a PDF form in Permits & forms first — then tap Fill."); return; }
-    setStatus({ tone: "loading", msg: `Filling ${up.name} from your profile…` });
+  async function runFill(answers: Record<string, string>) {
+    const up = formUploadRef.current; const p0 = profile;
+    if (!up || !p0) { fail("fill-uploaded-form", "Drop a PDF form in Permits & forms first — then tap Fill."); return; }
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(answers)) if (v.trim()) clean[k] = v.trim();
+    const p = Object.keys(clean).length ? { ...p0, extra: { ...(p0.extra || {}), ...clean } } : p0;
+    if (Object.keys(clean).length) saveProfile(p);
+    setStatus({ tone: "loading", msg: `Filling ${up.name} from your business details…` });
     const b64 = up.dataUrl.split(",")[1] || "";
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const r = await (await loadPdf()).fillPdfForm(p, bytes, up.name);
-    if (r.filled > 0) succeed("fill-uploaded-form", `Filled ${r.filled} field${r.filled === 1 ? "" : "s"} on ${up.name} from your profile — downloaded as ${r.fileName}. Check every value, then sign it yourself.`);
-    else succeed("fill-uploaded-form", `I couldn't match labels on ${up.name} to your profile automatically — the original PDF is downloaded unchanged as ${r.fileName}. The permit preview above shows every value to copy in.`);
+    const r = await (await loadPdf()).fillPdfForm(p, bytes, up.name, clean);
+    const savedNote = Object.keys(clean).length ? ` ${Object.keys(clean).length} new detail${Object.keys(clean).length === 1 ? "" : "s"} saved to your business profile for next time.` : "";
+    if (r.filled > 0) succeed("fill-uploaded-form", `Filled ${r.filled} field${r.filled === 1 ? "" : "s"} on ${up.name} from your business details — downloaded as ${r.fileName}.${savedNote} Check every value, then sign it yourself.`);
+    else succeed("fill-uploaded-form", `I couldn't match labels on ${up.name} to your details automatically — the original PDF is downloaded unchanged as ${r.fileName}. The permit preview above shows every value to copy in.`);
+  }
+  async function startFill() {
+    const up = formUploadRef.current; const p = profile;
+    if (!up || !p) { fail("fill-uploaded-form", "Drop a PDF form in Permits & forms first — then tap Fill."); return; }
+    setStatus({ tone: "loading", msg: `Reading ${up.name} to see what it needs…` });
+    const b64 = up.dataUrl.split(",")[1] || "";
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    try {
+      const a = await (await loadPdf()).analyzePdfForm(p, bytes);
+      if (a.questions.length) {
+        setFormAnswers({});
+        setFormQuestions(a.questions);
+        setStatus({ tone: "loading", msg: `This form needs ${a.questions.length} detail${a.questions.length === 1 ? "" : "s"} that aren't in your business profile yet — answer in the popup below.` });
+        return;
+      }
+    } catch { /* analysis failed — fill with what we already have */ }
+    await runFill({});
   }
   const fail = (id: string, msg: string, retry?: () => void) => { resultEvent(id, false); setStatus({ tone: "error", msg, retry }); };
 
@@ -500,7 +525,7 @@ export default function Page() {
           await (await loadPdf()).downloadStatement(profile, extra);
           succeed(id, `Income statement PDF downloaded for ${profile.name}.`);
         } else if (id === "fill-uploaded-form") {
-          await fillUploadedForm();
+          await startFill();
         } else if (id === "download-form") {
           setStatus({ tone: "loading", msg: "Filling the permit PDF (signature left blank)…" });
           await (await loadPdf()).downloadFilledForm(profile);
@@ -798,6 +823,14 @@ export default function Page() {
                 <label style={{ fontSize: 12.5, fontWeight: 700, color: "#525252" }}>Market time<input aria-label="Profile market time" value={pf.marketTime} onChange={(e) => setProfileForm({ ...pf, marketTime: e.target.value })} style={inp} /></label>
               </div>
               <button aria-label="Save profile details" onClick={() => { const updated: BusinessProfile = { ...profile, name: pf.name, ownerContact: pf.phone, address: pf.address, extra: { ...profile.extra, Email: pf.email, Website: pf.website, Instagram: pf.instagram, MarketDay: pf.marketDay, MarketTime: pf.marketTime } }; saveProfile(updated); setProfileForm(null); setStatus({ tone: "success", msg: `Profile saved for ${updated.name}. Ads, footers and forms now read these details.` }); notify(`Profile saved: ${updated.name}`); }} style={{ border: 0, background: "#171717", color: "#fff", borderRadius: 999, padding: "10px 20px", fontSize: 13.5, fontWeight: 800, cursor: "pointer", marginTop: 12 }}>Save profile</button>
+              {Object.entries(profile.extra || {}).filter(([k]) => !["Email", "Website", "Instagram", "MarketDay", "MarketTime"].includes(k)).length > 0 && (
+                <div style={{ marginTop: 14, borderTop: "1px solid #e5e5e5", paddingTop: 10 }}>
+                  <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".08em", color: "#737373", marginBottom: 4 }}>SAVED FROM FORMS — REUSED AUTOMATICALLY</div>
+                  {Object.entries(profile.extra || {}).filter(([k]) => !["Email", "Website", "Instagram", "MarketDay", "MarketTime"].includes(k)).map(([k, v]) => (
+                    <div key={k} style={{ fontSize: 12.5, color: "#404040", padding: "3px 0" }}><b>{k.replace(/-/g, " ")}:</b> {v}</div>
+                  ))}
+                </div>
+              )}
             </div> ); })()}
 
           {active === "stock" && profile && (
@@ -849,7 +882,29 @@ export default function Page() {
           {formUpload && (
             <div style={{ border: "1px solid #171717", borderRadius: 14, padding: "12px 16px", margin: "10px 0", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
               <span style={{ fontSize: 13.5 }}><b>Form ready to fill:</b> {formUpload.name}</span>
-              <button onClick={() => void fillUploadedForm().catch(() => {})} style={{ border: "1px solid #171717", background: "#171717", borderRadius: 999, padding: "9px 18px", fontWeight: 750, fontSize: 13.5, cursor: "pointer", color: "#fff" }}>Fill it in from my profile</button>
+              <button onClick={() => void startFill().catch(() => {})} style={{ border: "1px solid #171717", background: "#171717", borderRadius: 999, padding: "9px 18px", fontWeight: 750, fontSize: 13.5, cursor: "pointer", color: "#fff" }}>Fill it in</button>
+            </div>
+          )}
+          {formQuestions && (
+            <div role="dialog" aria-modal="true" aria-label="Details this form needs" style={{ position: "fixed", inset: 0, background: "rgba(23,23,23,.55)", display: "flex", alignItems: "flex-end", justifyContent: "center", zIndex: 80, padding: 12, boxSizing: "border-box" }}>
+              <div style={{ background: "#fff", color: "#171717", borderRadius: 18, padding: 20, width: "100%", maxWidth: 560, maxHeight: "88vh", overflowY: "auto", boxSizing: "border-box" }}>
+                <div style={{ fontSize: 17, fontWeight: 800 }}>This form needs a few details</div>
+                <p style={{ fontSize: 13, color: "#525252", margin: "6px 0 14px", lineHeight: 1.5 }}>Answer what you can — each answer is saved to your business details in Profile and reused on every future form. Leave blank anything you'd rather write in by hand.</p>
+                <div style={{ display: "grid", gap: 12 }}>
+                  {formQuestions.map((q) => (
+                    <label key={q.key} style={{ fontSize: 12.5, fontWeight: 700, color: "#404040", display: "block" }}>
+                      {q.label}
+                      {q.multiline
+                        ? <textarea aria-label={q.label} value={formAnswers[q.key] || ""} onChange={(e) => setFormAnswers((a) => ({ ...a, [q.key]: e.target.value }))} rows={3} placeholder="Type here…" style={{ ...qInp, resize: "vertical" }} />
+                        : <input aria-label={q.label} value={formAnswers[q.key] || ""} onChange={(e) => setFormAnswers((a) => ({ ...a, [q.key]: e.target.value }))} placeholder="Type here…" style={qInp} />}
+                    </label>
+                  ))}
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 18 }}>
+                  <button onClick={() => { setFormQuestions(null); void runFill(formAnswers).catch(() => {}); }} style={{ border: "1px solid #171717", background: "#171717", borderRadius: 999, padding: "10px 20px", fontWeight: 750, fontSize: 13.5, cursor: "pointer", color: "#fff" }}>Save details &amp; fill the form</button>
+                  <button onClick={() => { setFormQuestions(null); void runFill({}).catch(() => {}); }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: 999, padding: "10px 20px", fontWeight: 750, fontSize: 13.5, cursor: "pointer", color: "#171717" }}>Skip — fill what I have</button>
+                </div>
+              </div>
             </div>
           )}
           {uploads.length > 0 && (
