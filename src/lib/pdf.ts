@@ -242,6 +242,7 @@ export async function fillPdfForm(p: BusinessProfile, source: Uint8Array, fileNa
   const firstNames = parts.length > 1 ? parts.slice(0, -1).join(" ") : p.ownerName;
   const rules: [RegExp, string][] = [
     [/identity\s*(number|no\.?)/i, p.ownerId || ""],
+    [/^\s*(id|i\.d\.)\s*(number|no\.?)/i, p.ownerId || ""],
     [/surname/i, surname],
     [/first\s*names?/i, firstNames],
     [/valid business licen[cs]e/i, p.regNo ? "Yes" : ""],
