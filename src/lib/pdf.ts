@@ -501,6 +501,8 @@ export async function fillPdfForm(pIn: BusinessProfile, source: Uint8Array, file
       lines.forEach((l) => l.spans.sort((a, b) => a.x0 - b.x0));
       const rects = spans.map((sr) => ({ x0: sr.x0 - 2, x1: sr.x1 + 2, y0: sr.base - 0.28 * sr.h, y1: sr.base + 0.85 * sr.h }));
       const vlines = await pageVLines(doc, doc.getPage(pn - 1));
+      (window as unknown as { __vlines?: unknown; __dbg?: unknown[] }).__vlines = vlines;
+      (window as unknown as { __dbg?: unknown[] }).__dbg = (window as unknown as { __dbg?: unknown[] }).__dbg ?? [];
       const pdfPage = doc.getPage(pn - 1);
       if (!pdfPage) continue;
       const pageW = pdfPage.getWidth(), pageH = pdfPage.getHeight();
@@ -532,6 +534,7 @@ export async function fillPdfForm(pIn: BusinessProfile, source: Uint8Array, file
               cands.push({ x: cont.x1 + 8, y: cont.base, w: (cn ? cn.x0 - 6 : pageW - 18) - (cont.x1 + 8) });
             }
             const divs = vlines.filter((v) => v.x > span.x1 + 4 && v.x < pageW - 24 && v.y0 < span.base + span.h && v.y1 > span.base - 2).sort((a, b) => a.x - b.x);
+            (window as unknown as { __dbg?: unknown[] }).__dbg?.push({ pn, t: span.text.slice(0, 28), x1: Math.round(span.x1), base: Math.round(span.base), h: Math.round(span.h), divs: divs.map((d) => Math.round(d.x)) });
             const cellX = divs[0]?.x;
             if (cellX && cellX - span.x1 <= 280) {
               const cellRight = Math.min(divs[1]?.x ?? Infinity, slotRight, pageW - 18);
