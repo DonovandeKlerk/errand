@@ -276,9 +276,14 @@ export function valueForLabel(p: BusinessProfile, label: string): string | null 
   if (/permit must be issued|undersigned|consent letter|letter from|copy of|supporting documents/i.test(t)) return null;
   if (/^contact details\s*:?$/i.test(t)) return null;
   const key = normLabelKey(t);
+  let bestPrefix = "";
   for (const [k, v] of Object.entries(p.extra || {})) {
-    if (v && normLabelKey(k) === key) return v;
+    if (!v) continue;
+    const ek = normLabelKey(k);
+    if (ek === key) return v;
+    if (ek.length >= 8 && (key.startsWith(ek) || ek.startsWith(key)) && ek.length > bestPrefix.length) bestPrefix = v;
   }
+  if (bestPrefix) return bestPrefix;
   for (const [re, v] of labelRules(p)) {
     if (v && re.test(t)) return v;
   }
