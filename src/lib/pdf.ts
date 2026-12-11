@@ -305,7 +305,7 @@ export async function fillPdfForm(p: BusinessProfile, source: Uint8Array, fileNa
         const fs = 11;
         const safeVal = pdfSafe(val);
         const vw = font.widthOfTextAtSize(safeVal, fs);
-        const baseline = pageH - it.yTop;
+        const baseline = it.yTop; // pdf.js item transform[5] is already PDF bottom-origin baseline
         let vx = it.x + it.w + 8, vy = baseline;
         const nextOnLine = items.filter((o) => o !== it && Math.abs(o.yTop - it.yTop) < 4 && o.x > it.x + it.w).sort((a, b) => a.x - b.x)[0];
         if (vx + vw > pageW - 28 || (nextOnLine && nextOnLine.x < vx + vw + 8)) { vx = it.x; vy = baseline - (fs + 5); }
@@ -313,7 +313,7 @@ export async function fillPdfForm(p: BusinessProfile, source: Uint8Array, fileNa
         pdfPage.drawText(safeVal, { x: vx, y: vy, size: fs, font, color: pen });
         filled++;
       }
-      void viewport;
+      void viewport; void pageH;
     }
   }
   // Honest stamp on page 1 margin
