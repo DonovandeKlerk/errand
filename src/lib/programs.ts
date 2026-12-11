@@ -72,6 +72,18 @@ const MONTHS = ["January","February","March","April","May","June","July","August
 export function monthLabel(offset = 0): string { const d = new Date(); d.setMonth(d.getMonth() + offset); return MONTHS[d.getMonth()] || ""; }
 export function todayLabel(): string { const d = new Date(); return `${d.getDate()} ${MONTHS[d.getMonth()] || ""} ${d.getFullYear()}`; }
 
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** Days until the next market day (profile's MarketDay, default Saturday), computed from today — never hardcoded. */
+export function marketCountdown(p?: BusinessProfile, now = new Date()): { dayName: string; days: number; label: string; dateLabel: string } {
+  const wanted = WEEKDAYS.indexOf(p?.extra?.["MarketDay"] || "Saturday");
+  const targetDow = wanted >= 0 ? wanted : 6;
+  const days = (targetDow - now.getDay() + 7) % 7;
+  const target = new Date(now); target.setDate(now.getDate() + days);
+  const dateLabel = `${target.getDate()} ${MONTHS[target.getMonth()] || ""} ${target.getFullYear()}`;
+  const label = days === 0 ? "Today" : days === 1 ? "Tomorrow" : `${days} days away`;
+  return { dayName: WEEKDAYS[targetDow], days, label, dateLabel };
+}
+
 export interface ProgramOpts { reviews?: string[]; permits?: Record<string, string>; regSteps?: { title: string; detail: string }[]; adBatch?: number; productName?: string; neuronsLeft?: number | null; cloudflareConfigured?: boolean; stockItems?: { name: string; qty: number; par: number; unit: number }[]; userEvents?: { title: string; when: string; notes?: string }[] }
 export function programFor(prompt: string, profile: BusinessProfile, extra: LedgerLine[] = [], data?: ImportedData, opts: ProgramOpts = {}): string {
   const { reviews = [], permits = {}, regSteps, adBatch = 0, productName, neuronsLeft, stockItems, userEvents } = opts;
@@ -224,9 +236,11 @@ function adsProgram(p: BusinessProfile, batch = 0, productName?: string, neurons
   const heads = [["Fresh at the Saturday market","Still warm. Still here.","New batch Saturdays","Market day · Kalk Bay"],["Baked Friday. Gone by Saturday.","Weekend cakes — pre-order now","20 loaves only","Stall 4 · follow the smell"]];
   const H = heads[batch % heads.length];
   const neuronLine = adsNeuronLine(neuronsLeft);
+  const mkt = marketCountdown(p);
+  const heroSub = mkt.days === 0 ? `Market day at stall 4 — doors 8am, load by 7:15am · ${mkt.dateLabel}` : `Post today and the stall sells out by 11am — ${mkt.dayName} ${mkt.dateLabel}`;
   return [
     `root = Stack("Ad agent", "Your real product photos + logo + brand = four ready variations. Pick photos in Product Library, generate, then click any ad to enlarge or Edit it.", [hero, nline, upload, genrow, verdict])`,
-    `hero = Stat("Saturday market", "2 days away", "Post today and the stall sells out by 11am — last week did")`,
+    `hero = Stat(${q(`${mkt.dayName} market`)}, ${q(mkt.label)}, ${q(heroSub)})`,
     `nline = Note(${q(neuronLine)})`,
     `upload = Section("Your product", [up])`,
     `up = DocumentUpload("Drop a product photo", "A croissant on a board is perfect — we use it as the hero")`,
@@ -292,11 +306,13 @@ function stockProgram(p: BusinessProfile, extra: LedgerLine[] = [], userItems: {
   }).join("\n");
   const refs = items.map((_, n) => `a${n}`).join(", ");
   const lowCount = items.filter((s) => s.qty <= s.par / 2).length;
+  const mktNow = marketCountdown(p);
+  const orderLine = mktNow.days === 0 ? `Market day today — bake what you can · ${todayLabel()}` : mktNow.days === 1 ? `Order today for tomorrow's market · ${todayLabel()}` : `Order by Thursday for Saturday market · ${todayLabel()}`;
   const restockCost = items.reduce((sum, s) => sum + Math.max(0, s.par - s.qty) * s.unit, 0);
   return [
     `root = Stack("Stock", "Seeded bakery stock plus anything your Stock purchases add. Sales cut flour automatically.", [hero, alerts, verdict])`,
     `hero = Grid([h1, h2])`,
-    `h1 = Stat("Low stock", "${lowCount} items", "Order by Thursday for Saturday market · ${todayLabel()}")`,
+    `h1 = Stat("Low stock", "${lowCount} items", ${q(orderLine)})`,
     `h2 = Stat("Restock to par", "${money(restockCost, p.currency)}", "bring every item back to par level")`,
     `alerts = Section("Stock levels", [${refs}])`,
     alerts,
@@ -309,11 +325,12 @@ function calendarProgram(p: BusinessProfile, data?: ImportedData, userEvents: { 
   const MONTHS_L = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const WD = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
   const nowD = new Date(); const monday = new Date(nowD); monday.setDate(nowD.getDate() - ((nowD.getDay() + 6) % 7));
-  const weekPlan: Record<number, { label: string; kind: string }> = { 0: { label: "Wholesale run · flour & eggs", kind: "todo" }, 1: { label: "Bake night · pre-orders boxed", kind: "todo" }, 2: { label: "MARKET DAY · Kalk Bay stall 4", kind: "market" }, 3: { label: "Restock count + cash-up the week", kind: "todo" }, 4: { label: "VAT return deadline", kind: "deadline" }, 5: { label: "New loaf test bake", kind: "todo" }, 6: { label: "Supplier orders out", kind: "todo" } };
+  const weekPlan: Record<number, { label: string; kind: string }> = { 0: { label: "Wholesale run · flour & eggs", kind: "todo" }, 1: { label: "Bake night · pre-orders boxed", kind: "todo" }, 2: { label: "New loaf test bake", kind: "todo" }, 3: { label: "Restock count + cash-up the week", kind: "todo" }, 4: { label: "VAT return deadline", kind: "deadline" }, 5: { label: "MARKET DAY · Kalk Bay stall 4", kind: "market" }, 6: { label: "Supplier orders out", kind: "todo" } };
   const weekDays = Array.from({ length: 7 }, (_, i) => { const d = new Date(monday); d.setDate(monday.getDate() + i); const plan = weekPlan[i]; return { day: `${WD[d.getDay()]} ${d.getDate()} ${MONTHS_L[d.getMonth()]}`, label: plan.label, kind: plan.kind }; });
+  const mktCal = marketCountdown(p, nowD);
   return [
     `root = Stack("Calendar", "Market days, filing deadlines and meetings — from your calendar and compliance agent.", [hero, week, imp, connectRow, verdict])`,
-    `hero = Stat("Next market", "Saturday · 8am", "Kalk Bay stall 4 — load by 7:15am")`,
+    `hero = Stat("Next market", ${q(`${mktCal.label} · ${mktCal.dayName} ${mktCal.dateLabel}`)}, "Kalk Bay stall 4, doors 8am — load by 7:15am")`,
     `week = Grid([d1, d2, d3, d4, d5, d6, d7])`,
     ...weekDays.map((d, i) => `d${i + 1} = CalendarDay(${q(d.day)}, ${q(d.label)}, ${q(d.kind)})`),
     `imp = Section(${q(evs.length ? "Your imported / Google events" : "No imported events yet")}, [${evs.map((_, i) => `ce${i}`).join(", ")}])`,
