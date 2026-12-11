@@ -4,6 +4,8 @@ One business profile feeds a team of agents (books, financials, stock, calendar,
 
 **Live demo:** https://errand-mauve.vercel.app/
 
+![Errand Overview for Golden Crust Bakes: December net, reviews to check, low stock, and agent shortcuts](public/press/overview.png)
+
 ![A generated Errand ad: real product cutout, logo, headline, price badge and contact footer](public/demo/ad-1.png)
 
 ## Demo in 60 seconds
