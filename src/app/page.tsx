@@ -311,6 +311,13 @@ export default function Page() {
   // Shrink generated PNGs to JPEG before storing — 4 full PNG data URLs blow the localStorage
   // quota and the Ads Inbox/ads silently failed to persist across reloads.
   const shrinkImage = async (dataUrl: string, maxDim = 900): Promise<string> => { try { const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = dataUrl; }); const scale = Math.min(1, maxDim / Math.max(img.width, img.height)); const cv = document.createElement("canvas"); cv.width = Math.round(img.width * scale); cv.height = Math.round(img.height * scale); cv.getContext("2d")?.drawImage(img, 0, 0, cv.width, cv.height); return cv.toDataURL("image/jpeg", 0.82); } catch { return dataUrl; } };
+  // Seeded demo products/ads reference /public paths — the ad API needs data URLs.
+  const toDataUrl = async (src: string): Promise<string> => {
+    if (!src || src.startsWith("data:")) return src;
+    const r = await fetch(src); const b = await r.blob();
+    return await new Promise<string>((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result)); fr.onerror = rej; fr.readAsDataURL(b); });
+  };
+  const adProducts = async (picked: Product[]) => Promise.all(picked.map(async (p) => ({ name: p.name, price: p.price, unit: p.unit, cutout: await toDataUrl(p.cutout || p.photo), photo: await toDataUrl(p.photo) })));
   const footerFieldsFor = (p: BusinessProfile) => {
     const shortAddr = p.address?.trim() ? (p.address.trim().length > 34 ? p.address.trim().slice(0, 33) + "…" : p.address.trim()) : "";
     const web = p.extra?.["Website"]?.trim();
@@ -349,7 +356,7 @@ export default function Page() {
     setLbFormat(fmt); setLbBusy(true);
     try {
       const picked = products.filter((p) => (ad.productIds || []).includes(p.id));
-      const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ business: profile?.name, format: fmt, headline: ad.headline, brandColor: profile?.brandColors?.[0] || profile?.brand, brandColors: profile?.brandColors || [], products: picked.map((p) => ({ name: p.name, price: p.price, unit: p.unit, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile?.logo, footerFields: profile ? footerFieldsFor(profile) : [], marketDay: profile?.extra?.["MarketDay"], marketTime: profile?.extra?.["MarketTime"], marketPlace: profile?.address, mode: ad.mode || adMode, promptOverride: ad.prompt, count: 1 }) });
+      const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ business: profile?.name, format: fmt, headline: ad.headline, brandColor: profile?.brandColors?.[0] || profile?.brand, brandColors: profile?.brandColors || [], products: await adProducts(picked), logoImage: profile?.logo, footerFields: profile ? footerFieldsFor(profile) : [], marketDay: profile?.extra?.["MarketDay"], marketTime: profile?.extra?.["MarketTime"], marketPlace: profile?.address, mode: ad.mode || adMode, promptOverride: ad.prompt, count: 1 }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `Size switch failed (${r.status}).`);
       const updated: AdGen = { ...ad, img: await shrinkImage(j.images[0]), format: fmt, designScore: typeof j.designScores?.[0] === "number" ? j.designScores[0] : ad.designScore, cleanImg: j.cleanImages?.[0] ? await shrinkImage(j.cleanImages[0], 700) : ad.cleanImg };
@@ -480,7 +487,7 @@ export default function Page() {
           const contactLine = [profile.ownerContact, profile.extra?.["Email"], profile.extra?.["Website"], profile.address].filter(Boolean).join(" · ");
           setStatus({ tone: "loading", msg: `Generating 4 ads (${adFormat}, ${adMode === "real" ? "Real product" : "AI restyle"}) with Cloudflare…` });
           const modeNow = (d.fields?.mode as string) || adMode;
-          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: picked[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, offer: "", brandColors: profile.brandColors || [profile.brand], brandColor: profile.brandColors?.[0] || profile.brand, products: picked.slice(0, 4).map((p) => ({ name: p.name, price: p.price, unit: p.unit, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile.logo, contactLine, footerFields: footerFieldsFor(profile), marketDay: profile.extra?.["MarketDay"], marketTime: profile.extra?.["MarketTime"], marketPlace: profile.address, mode: modeNow, headline: d.fields?.headline }) });
+          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: picked[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: adFormat, offer: "", brandColors: profile.brandColors || [profile.brand], brandColor: profile.brandColors?.[0] || profile.brand, products: await adProducts(picked.slice(0, 4)), logoImage: profile.logo, contactLine, footerFields: footerFieldsFor(profile), marketDay: profile.extra?.["MarketDay"], marketTime: profile.extra?.["MarketTime"], marketPlace: profile.address, mode: modeNow, headline: d.fields?.headline }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Ad generation failed (${r.status}).`);
           if (typeof j.neuronsLeft === "number") setNeuronsLeft(j.neuronsLeft);
@@ -496,7 +503,7 @@ export default function Page() {
           const picked = (wantIds.length ? products.filter((x) => wantIds.includes(x.id)) : target.productIds?.length ? products.filter((x) => target.productIds!.includes(x.id)) : products.filter((x) => selectedIds.includes(x.id))).slice(0, 4);
           const contactLine = [profile.ownerContact, profile.extra?.["Email"], profile.extra?.["Website"], profile.address].filter(Boolean).join(" · ");
           const modeNow = d.fields?.mode || target.mode || adMode;
-          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: picked[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: d.fields?.format || target.format || adFormat, headline: d.fields?.headline || target.headline, brandColors: profile.brandColors || [profile.brand], brandColor: profile.brandColors?.[0] || profile.brand, products: picked.map((p) => ({ name: p.name, price: p.price, unit: p.unit, cutout: p.cutout || p.photo, photo: p.photo })), logoImage: profile.logo, contactLine, footerFields: footerFieldsFor(profile), marketDay: profile.extra?.["MarketDay"], marketTime: profile.extra?.["MarketTime"], marketPlace: profile.address, mode: modeNow, promptOverride: promptText, count: 1 }) });
+          const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: picked[0]?.name || productName || "Saturday bake", business: profile.name, goal: "market day", format: d.fields?.format || target.format || adFormat, headline: d.fields?.headline || target.headline, brandColors: profile.brandColors || [profile.brand], brandColor: profile.brandColors?.[0] || profile.brand, products: await adProducts(picked), logoImage: profile.logo, contactLine, footerFields: footerFieldsFor(profile), marketDay: profile.extra?.["MarketDay"], marketTime: profile.extra?.["MarketTime"], marketPlace: profile.address, mode: modeNow, promptOverride: promptText, count: 1 }) });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(j.error || `Regeneration failed (${r.status}).`);
           const shrunk = await shrinkImage(j.images[0]);
@@ -1032,7 +1039,7 @@ export default function Page() {
                               setStatus({ tone: "loading", msg: "Re-compositing text (no new image generated)…" });
                               try {
                                 const picked = products.filter((p) => editDraft.productIds.includes(p.id));
-                                const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ recompositeOnly: true, baseImage: ad.cleanImg, headline: editDraft.headline, format: ad.format || adFormat, business: profile?.name, brandColor: profile?.brandColors?.[0] || profile?.brand, products: picked.map((p) => ({ name: p.name, price: p.price, unit: p.unit, cutout: p.cutout || p.photo })), logoImage: profile?.logo, footerFields: profile ? footerFieldsFor(profile) : [], marketDay: profile?.extra?.["MarketDay"], marketTime: profile?.extra?.["MarketTime"], marketPlace: profile?.address, mode: editDraft.mode, promptOverride: editDraft.prompt, count: 1 }) });
+                                const r = await timedFetch("/api/ad", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ recompositeOnly: true, baseImage: await toDataUrl(ad.cleanImg), headline: editDraft.headline, format: ad.format || adFormat, business: profile?.name, brandColor: profile?.brandColors?.[0] || profile?.brand, products: await adProducts(picked), logoImage: profile?.logo, footerFields: profile ? footerFieldsFor(profile) : [], marketDay: profile?.extra?.["MarketDay"], marketTime: profile?.extra?.["MarketTime"], marketPlace: profile?.address, mode: editDraft.mode, promptOverride: editDraft.prompt, count: 1 }) });
                                 const j = await r.json().catch(() => ({}));
                                 if (!r.ok) throw new Error(j.error || `Re-composite failed (${r.status}).`);
                                 const newImg = await shrinkImage(j.images[0]);
