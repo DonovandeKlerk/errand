@@ -445,7 +445,7 @@ export default function Page() {
           // book it: add matching ledger line for corner store
           let exNext = extra;
           if (key === "Corner Store cash slip") {
-            const line: LedgerLine = { date: "4 Nov", desc: "Corner Store cash slip", category: "Sales", amount: 86, dir: "in", conf: 100 };
+            const line: LedgerLine = { date: "4 Nov 2026", desc: "Corner Store cash slip", category: "Sales", amount: 86, dir: "in", conf: 100 };
             if (![...extra, ...SEED_LEDGER].some((l) => lineKey(l) === lineKey(line))) { exNext = [line, ...extra]; setExtra(exNext); store.set(store.keys.ledgerExtra, exNext); }
           }
           succeed(id, `Booked: ${d.label} — decision saved, other review cards untouched.`);
