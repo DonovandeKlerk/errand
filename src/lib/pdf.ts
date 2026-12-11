@@ -506,8 +506,6 @@ export async function fillPdfForm(pIn: BusinessProfile, source: Uint8Array, file
       lines.forEach((l) => l.spans.sort((a, b) => a.x0 - b.x0));
       const rects = spans.map((sr) => ({ x0: sr.x0 - 2, x1: sr.x1 + 2, y0: sr.base - 0.28 * sr.h, y1: sr.base + 0.85 * sr.h }));
       const vlines = await pageVLines(doc, doc.getPage(pn - 1));
-      (window as unknown as { __vlines?: unknown; __dbg?: unknown[] }).__vlines = vlines;
-      (window as unknown as { __dbg?: unknown[] }).__dbg = (window as unknown as { __dbg?: unknown[] }).__dbg ?? [];
       const pdfPage = doc.getPage(pn - 1);
       if (!pdfPage) continue;
       const pageW = pdfPage.getWidth(), pageH = pdfPage.getHeight();
@@ -538,11 +536,12 @@ export async function fillPdfForm(pIn: BusinessProfile, source: Uint8Array, file
               const cn = contLine!.spans.filter((o) => o !== cont && o.x0 >= cont.x1 - 1).sort((a, b) => a.x0 - b.x0)[0];
               cands.push({ x: cont.x1 + 8, y: cont.base, w: (cn ? cn.x0 - 6 : pageW - 18) - (cont.x1 + 8) });
             }
-            const divs = vlines.filter((v) => v.x > span.x1 + 4 && v.x < pageW - 24 && v.y0 < span.base + span.h && v.y1 > span.base - 2).sort((a, b) => a.x - b.x);
-            (window as unknown as { __dbg?: unknown[] }).__dbg?.push({ pn, t: span.text.slice(0, 28), x1: Math.round(span.x1), base: Math.round(span.base), h: Math.round(span.h), divs: divs.map((d) => Math.round(d.x)) });
-            const cellX = divs[0]?.x;
+            const rawDivs = vlines.filter((v) => v.x > span.x1 + 4 && v.x < pageW - 24 && v.y0 < span.base + span.h && v.y1 > span.base - 2).sort((a, b) => a.x - b.x);
+            const divXs: number[] = [];
+            for (const d of rawDivs) if (!divXs.length || d.x - divXs[divXs.length - 1] > 4) divXs.push(d.x);
+            const cellX = divXs[0];
             if (cellX && cellX - span.x1 <= 280) {
-              const cellRight = Math.min(divs[1]?.x ?? Infinity, slotRight, pageW - 18);
+              const cellRight = Math.min(divXs[1] ?? Infinity, slotRight, pageW - 18);
               if (cellRight - (cellX + 6) >= 110) cands.splice(cont ? 1 : 0, 0, { x: cellX + 6, y: span.base, w: cellRight - (cellX + 6) });
             }
             cands.push({ x: span.x1 + 14, y: span.base, w: slotRight - (span.x1 + 14) });
