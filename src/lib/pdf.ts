@@ -281,7 +281,8 @@ export function valueForLabel(p: BusinessProfile, label: string): string | null 
     if (!v) continue;
     const ek = normLabelKey(k);
     if (ek === key) return v;
-    if (ek.length >= 8 && (key.startsWith(ek) || ek.startsWith(key)) && ek.length > bestPrefix.length) bestPrefix = v;
+    const kw = ek.split(" ").length, lw = key.split(" ").length;
+    if (Math.min(kw, lw) >= 2 && (key.startsWith(ek + " ") || ek.startsWith(key + " ")) && ek.length > bestPrefix.length) bestPrefix = v;
   }
   if (bestPrefix) return bestPrefix;
   for (const [re, v] of labelRules(p)) {
