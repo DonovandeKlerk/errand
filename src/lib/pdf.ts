@@ -302,13 +302,17 @@ export async function fillPdfForm(p: BusinessProfile, source: Uint8Array, fileNa
         const key = it.text.trim().toLowerCase() + "|" + val;
         if (used.has(key)) continue;
         used.add(key);
-        const fs = 11;
+        const fs = 10.5;
         const safeVal = pdfSafe(val);
         const vw = font.widthOfTextAtSize(safeVal, fs);
-        const baseline = it.yTop; // pdf.js item transform[5] is already PDF bottom-origin baseline
+        const baseline = it.yTop; // pdf.js item transform[5] is PDF bottom-origin baseline
+        const hitsText = (x: number, yBase: number) => items.some((o) => o !== it && x < o.x + o.w + 2 && x + vw > o.x - 2 && yBase > o.yTop - fs - 3 && yBase - fs < o.yTop + 3);
         let vx = it.x + it.w + 8, vy = baseline;
-        const nextOnLine = items.filter((o) => o !== it && Math.abs(o.yTop - it.yTop) < 4 && o.x > it.x + it.w).sort((a, b) => a.x - b.x)[0];
-        if (vx + vw > pageW - 28 || (nextOnLine && nextOnLine.x < vx + vw + 8)) { vx = it.x; vy = baseline - (fs + 5); }
+        if (vx + vw > pageW - 24 || hitsText(vx, vy)) {
+          const bx = it.x, by = baseline - (fs + 5);
+          if (by < 26 || hitsText(bx, by)) continue; // no clean space — leave blank rather than scribble over the form
+          vx = bx; vy = by;
+        }
         if (vy < 26) continue;
         pdfPage.drawText(safeVal, { x: vx, y: vy, size: fs, font, color: pen });
         filled++;
