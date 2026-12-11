@@ -12,7 +12,7 @@ export const DEMO_PROFILE: BusinessProfile = {
   description: "Sourdough, pastries and cakes baked at home, sold at Saturday markets.",
   address: "14 Acacia Ave, Kalk Bay", ownerName: "A. Naidoo", ownerId: "9001015800081",
   ownerContact: "082 555 0147", regNo: "2024/118842/07", taxNo: "9123 456 7890", vatNo: "4123456789",
-  bank: "FNB ···· 4821", yearEnd: "28 Feb 2027", currency: "R", brand: "#171717", extra: {},
+  bank: "FNB ···· 4821", yearEnd: "28 Feb 2027", currency: "R", brand: "#171717", brandColors: ["#171717", "#c98a4b"], logo: "/demo/logo-1.png", extra: {},
 };
 
 export interface LedgerLine { date: string; desc: string; category: string; amount: number; dir: "in" | "out"; conf: number }
@@ -167,7 +167,9 @@ function booksProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedDa
   ].join("\n");
 }
 
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 function financialsProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedData): string {
+  const now = new Date();
   const all = [...extra, ...SEED_LEDGER];
   const lines = linesForMonth(all, new Date().getMonth());
   const t = totals(lines);
@@ -178,7 +180,7 @@ function financialsProgram(p: BusinessProfile, extra: LedgerLine[], data?: Impor
   if (new Date().getMonth() === 11) { trendVals.push(t.inc); trendLabels.push("Dec"); }
   const budgetCats: [string, number][] = [["Stock", by("Stock")], ["Packaging", by("Packaging")], ["Market fees", by("Market fees")], ["Transport", by("Transport")], ["Bank fees", by("Bank fees")]];
   return [
-    `root = Stack("Financials & budget", "Built live from your ledger — ${lines.length} lines this month. Export carries your logo and brand colour.", [hero, stmt, trend, budget, actions, verdict])`,
+    `root = Stack("Financials & budget", "Built live from your ledger — ${lines.length} lines this month. Export carries your logo and brand colour.", [hero, stmt, trend, budget, reports, verdict])`,
     `hero = Grid([s1, s2, s3])`,
     `s1 = Stat("Revenue", "${money(t.inc, cur)}", "this month")`,
     `s2 = Stat("Gross profit", "${money(Math.max(0, t.inc - by("Stock")), cur)}", "after stock costs")`,
@@ -192,7 +194,8 @@ function financialsProgram(p: BusinessProfile, extra: LedgerLine[], data?: Impor
     `trend = BarChart("Sales by month", ${q(trendLabels.join(","))}, ${q(trendVals.join(","))}, ${q(cur)})`,
     `budget = Section("Budget — ${monthLabel(1)} (drag to edit)", [${budgetCats.map((_, i) => `b${i + 1}`).join(", ")}])`,
     ...budgetCats.map(([label, actual], i) => { const v = actual > 0 ? Math.round(actual * 1.1) : 150; return `b${i + 1} = BudgetSlider(${q(label)}, ${v}, ${Math.max(400, v * 2)}, ${q(money(actual, cur))}, ${q(cur)})`; }),
-    `actions = ActionButton("Download branded income statement (PDF)", "download-statement", true)`,
+    `reports = Section("Reports — pick dates, download branded PDFs", [rp])`,
+    `rp = ReportPicker("${iso(new Date(now.getFullYear(), now.getMonth(), 1))}", "${iso(new Date(now.getFullYear(), now.getMonth() + 1, 0))}")`,
     `verdict = Note("Verdict: ${monthLabel()} made ${formatMoney(t.net, cur, true)}. The ${monthLabel(1)} budget is set from real spending — tweak any slider and export.")`,
   ].join("\n");
 }

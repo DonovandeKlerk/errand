@@ -24,6 +24,18 @@ function download(bytes: Uint8Array, name: string) {
 }
 function initials(name: string) { return name.split(/\s+/).slice(0, 2).map((s) => s[0]?.toUpperCase()).join("") || "E"; }
 
+async function logoBytes(src: string): Promise<Uint8Array | null> {
+  try {
+    if (src.startsWith("data:image")) {
+      const b64 = src.split(",")[1] || "";
+      return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    }
+    const r = await fetch(src);
+    if (!r.ok) return null;
+    return new Uint8Array(await r.arrayBuffer());
+  } catch { return null; }
+}
+
 async function baseDoc(p: BusinessProfile, title: string) {
   const doc = await PDFDocument.create();
   const page = doc.addPage([595, 842]); // A4
@@ -32,12 +44,15 @@ async function baseDoc(p: BusinessProfile, title: string) {
   const brand = hex(p.brand || "#171717");
   page.drawRectangle({ x: 0, y: 842 - 92, width: 595, height: 92, color: brand });
   let drewLogo = false;
-  if (p.logo && p.logo.startsWith("data:image")) {
+  const bytes = p.logo ? await logoBytes(p.logo) : null;
+  if (bytes) {
     try {
-      const b64 = p.logo.split(",")[1] || "";
-      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      const img = p.logo.includes("image/png") ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
-      page.drawImage(img, { x: 42, y: 842 - 78, width: 56, height: 56 });
+      const isPng = bytes[0] === 0x89 && bytes[1] === 0x50;
+      const img = isPng ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+      const scale = Math.min(56 / img.width, 56 / img.height);
+      const w = img.width * scale, h = img.height * scale;
+      page.drawRectangle({ x: 42, y: 842 - 78, width: 56, height: 56, color: rgb(1, 1, 1), opacity: 0.92 });
+      page.drawImage(img, { x: 42 + (56 - w) / 2, y: 842 - 78 + (56 - h) / 2, width: w, height: h });
       drewLogo = true;
     } catch { drewLogo = false; }
   }
@@ -84,6 +99,84 @@ export async function downloadStatement(p: BusinessProfile, extra: LedgerLine[])
   }
   txt(page, `Registration ${p.regNo} · Tax ${p.taxNo} · VAT ${p.vatNo}`, { x: 42, y: y - 18, size: 9.5, font, color: rgb(0.5, 0.5, 0.5) });
   download(await doc.save(), `${slug(p.name)}-income-statement.pdf`);
+}
+
+export type ReportKind = "income" | "balance" | "cashflow";
+const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function lineDate(d: string): Date {
+  const m = String(d).match(/(\d+)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s*(\d{4})?/);
+  if (m) return new Date(Number(m[3] || new Date().getFullYear()), MON.indexOf(m[2]), Number(m[1]));
+  const t = new Date(d); return isNaN(t.getTime()) ? new Date() : t;
+}
+const pretty = (d: Date) => `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}`;
+
+/** Branded report for a chosen date range. All figures computed from ledger rows in range. */
+export async function downloadReport(p: BusinessProfile, extra: LedgerLine[], kind: ReportKind, fromISO: string, toISO: string) {
+  const from = new Date(fromISO + "T00:00:00"), to = new Date(toISO + "T23:59:59");
+  const all = [...extra, ...SEED_LEDGER].sort((a, b) => lineDate(a.date).getTime() - lineDate(b.date).getTime());
+  const inRange = all.filter((l) => { const d = lineDate(l.date); return d >= from && d <= to; });
+  const before = all.filter((l) => lineDate(l.date) < from);
+  const upTo = all.filter((l) => lineDate(l.date) <= to);
+  const sum = (ls: LedgerLine[], dir?: string) => ls.filter((l) => !dir || l.dir === dir).reduce((s, l) => s + (l.dir === "in" ? l.amount : -l.amount), 0);
+  const byCat = (ls: LedgerLine[], cat: string) => ls.filter((l) => l.category === cat && l.dir === "out").reduce((s, l) => s + l.amount, 0);
+  const inc = inRange.filter((l) => l.dir === "in").reduce((s, l) => s + l.amount, 0);
+  const spend = inRange.filter((l) => l.dir === "out").reduce((s, l) => s + l.amount, 0);
+  const titles: Record<ReportKind, string> = { income: "Income statement", balance: "Balance sheet", cashflow: "Cash flow statement" };
+  const { doc, page, font, bold } = await baseDoc(p, `${titles[kind]} — ${pretty(from)} to ${pretty(to)}`);
+  let y = 842 - 196;
+  const row = (label: string, amt: number, isTotal = false, note = "") => {
+    txt(page, label, { x: 42, y, size: 12, font: isTotal ? bold : font, color: rgb(0.15, 0.15, 0.15) });
+    const val = formatMoney(amt, p.currency, isTotal);
+    txt(page, val, { x: 553 - font.widthOfTextAtSize(pdfSafe(val), 12), y, size: 12, font: isTotal ? bold : font, color: rgb(0.15, 0.15, 0.15) });
+    if (note) txt(page, note, { x: 300, y, size: 10, font, color: rgb(0.5, 0.5, 0.5) });
+    if (isTotal) page.drawLine({ start: { x: 42, y: y - 8 }, end: { x: 553, y: y - 8 }, thickness: 1.6, color: rgb(0.09, 0.09, 0.09) });
+    y -= 26;
+  };
+  const heading = (t: string) => { txt(page, t, { x: 42, y, size: 13, font: bold, color: rgb(0.09, 0.09, 0.09) }); y -= 24; };
+  if (kind === "income") {
+    row("Sales revenue", inc);
+    row("Cost of sales (stock)", -byCat(inRange, "Stock"));
+    row("Market fees, transport & wages", -(byCat(inRange, "Market fees") + byCat(inRange, "Rent") + byCat(inRange, "Transport") + byCat(inRange, "Wages")));
+    row("Packaging, utilities, bank fees & other", -(byCat(inRange, "Packaging") + byCat(inRange, "Utilities") + byCat(inRange, "Bank fees") + byCat(inRange, "Other")));
+    row("Net profit", inc - spend, true);
+  } else if (kind === "cashflow") {
+    const opening = sum(before);
+    heading("Cash from operations");
+    row("Cash received from customers", inc);
+    for (const c of ["Stock", "Packaging", "Market fees", "Transport", "Wages", "Utilities", "Bank fees", "Rent", "Other"]) {
+      const v = byCat(inRange, c); if (v > 0) row(`Paid: ${c}`, -v);
+    }
+    row("Net cash from operations", inc - spend, true);
+    y -= 10; heading("Cash reconciliation");
+    row("Opening cash (before selected period)", opening);
+    row("Closing cash", opening + inc - spend, true);
+  } else {
+    const cash = sum(upTo);
+    const opening = sum(before);
+    const periodProfit = inc - spend;
+    heading("Assets");
+    row("Cash in bank (net to period end)", cash, true);
+    y -= 6; heading("Liabilities");
+    row("Loans & amounts owed", 0, false, "none recorded in ledger");
+    y -= 6; heading("Equity");
+    row("Retained profit brought forward", opening);
+    row("Profit for selected period", periodProfit);
+    row(`Total equity & liabilities`, cash, true);
+    txt(page, "Assets equal equity & liabilities — balance sheet balances from your ledger.", { x: 42, y: y - 4, size: 10, font, color: rgb(0.45, 0.45, 0.45) }); y -= 22;
+  }
+  y -= 16;
+  heading(`Ledger lines in selected period (${inRange.length})`);
+  for (const l of inRange) {
+    if (y < 90) break;
+    txt(page, `${l.date}  ${pdfSafe(l.desc)} (${l.category})`, { x: 42, y, size: 10.5, font, color: rgb(0.25, 0.25, 0.25) });
+    const val = formatMoney(l.dir === "in" ? l.amount : -l.amount, p.currency);
+    txt(page, val, { x: 553 - font.widthOfTextAtSize(pdfSafe(val), 10.5), y, size: 10.5, font, color: rgb(0.25, 0.25, 0.25) });
+    y -= 20;
+  }
+  txt(page, `Registration ${p.regNo} · Tax ${p.taxNo} · VAT ${p.vatNo}`, { x: 42, y: y - 16, size: 9.5, font, color: rgb(0.5, 0.5, 0.5) });
+  const names: Record<ReportKind, string> = { income: "income-statement", balance: "balance-sheet", cashflow: "cashflow" };
+  download(await doc.save(), `${slug(p.name)}-${names[kind]}-${fromISO}-to-${toISO}.pdf`);
+  return { kind, lines: inRange.length };
 }
 
 export async function downloadFilledForm(p: BusinessProfile) {

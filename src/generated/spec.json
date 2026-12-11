@@ -6,11 +6,11 @@
       "description": "Root of every Errand answer: a full agent screen with title, subtitle and sections. Always use Stack as root."
     },
     "Section": {
-      "signature": "Section(title: string, children: (Stat | ProfileCard | LogoPicker | LedgerRow | ReviewCard | StatementLine | TrendBar | BarChart | BudgetSlider | AdCard | ComplianceItem | MissingInfoForm | DocumentUpload | FieldRow | StepItem | StockAlert | CalendarDay | Note | ActionButton)[])",
+      "signature": "Section(title: string, children: (Stat | ProfileCard | LogoPicker | LedgerRow | ReviewCard | StatementLine | TrendBar | BarChart | BudgetSlider | AdCard | ComplianceItem | MissingInfoForm | DocumentUpload | FieldRow | StepItem | StockAlert | CalendarDay | Note | ActionButton | ReportPicker)[])",
       "description": "Titled group of cards/widgets inside a screen."
     },
     "Grid": {
-      "signature": "Grid(children: (Stat | ProfileCard | LogoPicker | LedgerRow | ReviewCard | StatementLine | TrendBar | BarChart | BudgetSlider | AdCard | ComplianceItem | MissingInfoForm | DocumentUpload | FieldRow | StepItem | StockAlert | CalendarDay | Note | ActionButton)[])",
+      "signature": "Grid(children: (Stat | ProfileCard | LogoPicker | LedgerRow | ReviewCard | StatementLine | TrendBar | BarChart | BudgetSlider | AdCard | ComplianceItem | MissingInfoForm | DocumentUpload | FieldRow | StepItem | StockAlert | CalendarDay | Note | ActionButton | ReportPicker)[])",
       "description": "Responsive two-column layout for cards such as stats, ads, stock and calendar days."
     },
     "Stat": {
@@ -88,6 +88,10 @@
     "ActionButton": {
       "signature": "ActionButton(label: string, actionId: string, primary: boolean)",
       "description": "Primary action button. actionId is a stable id the host handles (e.g. download-statement, download-form, draft-order)."
+    },
+    "ReportPicker": {
+      "signature": "ReportPicker(from: string, to: string)",
+      "description": "Branded report generator: pick a date range, then download an income statement, balance sheet or cash flow PDF with the business logo."
     }
   },
   "actions": {
@@ -165,6 +169,9 @@
       },
       "ActionButton": {
         "$ref": "#/$defs/ActionButton"
+      },
+      "ReportPicker": {
+        "$ref": "#/$defs/ReportPicker"
       }
     },
     "required": [
@@ -189,7 +196,8 @@
       "StockAlert",
       "CalendarDay",
       "Note",
-      "ActionButton"
+      "ActionButton",
+      "ReportPicker"
     ],
     "additionalProperties": false,
     "$defs": {
@@ -386,6 +394,9 @@
                 },
                 {
                   "$ref": "#/$defs/ActionButton"
+                },
+                {
+                  "$ref": "#/$defs/ReportPicker"
                 }
               ]
             }
@@ -773,6 +784,23 @@
         "additionalProperties": false,
         "description": "Primary action button. actionId is a stable id the host handles (e.g. download-statement, download-form, draft-order)."
       },
+      "ReportPicker": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "additionalProperties": false,
+        "description": "Branded report generator: pick a date range, then download an income statement, balance sheet or cash flow PDF with the business logo."
+      },
       "Grid": {
         "type": "object",
         "properties": {
@@ -836,6 +864,9 @@
                 },
                 {
                   "$ref": "#/$defs/ActionButton"
+                },
+                {
+                  "$ref": "#/$defs/ReportPicker"
                 }
               ]
             }

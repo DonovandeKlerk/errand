@@ -402,6 +402,41 @@ const CalendarDay = defineComponent({
   },
 });
 
+
+const ReportPicker = defineComponent({
+  name: "ReportPicker", description: "Branded report generator: pick a date range, then download an income statement, balance sheet or cash flow PDF with the business logo.",
+  props: z.object({ from: z.string(), to: z.string() }),
+  component: ({ props }) => {
+    const [from, setFrom] = useState(props.from);
+    const [to, setTo] = useState(props.to);
+    const [err, setErr] = useState("");
+    const [busy, setBusy] = useState("");
+    const go = (kind: string) => {
+      if (!from || !to || from > to) { setErr("Choose a valid range — From must be on or before To."); return; }
+      setErr(""); setBusy(kind);
+      fire({ id: "download-report", label: kind, fields: { kind, from, to } });
+      setTimeout(() => setBusy(""), 2500);
+    };
+    const inp: React.CSSProperties = { border: "1px solid #e5e5e5", borderRadius: 10, padding: "9px 12px", fontSize: 14, fontWeight: 700, color: "#171717", background: "#fff" };
+    const btn = (primary: boolean): React.CSSProperties => ({ display: "inline-flex", alignItems: "center", gap: 7, border: primary ? "0" : "1px solid #e5e5e5", borderRadius: 999, padding: "10px 18px", fontWeight: 750, fontSize: 14, cursor: "pointer", background: primary ? "#171717" : "#fff", color: primary ? "#fff" : "#171717" });
+    return (
+      <div style={{ background: "#fff", border: "1px solid #e5e5e5", borderRadius: 18, padding: "18px 20px" }}>
+        <div style={{ fontSize: 11, letterSpacing: ".13em", textTransform: "uppercase", color: "#737373", fontWeight: 800 }}>Branded PDFs · logo on every page</div>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end", marginTop: 14 }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12, fontWeight: 750, color: "#525252" }}>From<input type="date" value={from} min="2025-01-01" max="2030-12-31" onChange={(e) => setFrom(e.target.value)} style={inp} /></label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12, fontWeight: 750, color: "#525252" }}>To<input type="date" value={to} min="2025-01-01" max="2030-12-31" onChange={(e) => setTo(e.target.value)} style={inp} /></label>
+        </div>
+        {err && <div style={{ marginTop: 10, fontSize: 13, color: "#b42318", fontWeight: 700 }}>{err}</div>}
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 16 }}>
+          <button style={btn(true)} onClick={() => go("income")}><Download size={15} /> {busy === "income" ? "Building…" : "Income statement"}</button>
+          <button style={btn(false)} onClick={() => go("balance")}><Download size={15} /> {busy === "balance" ? "Building…" : "Balance sheet"}</button>
+          <button style={btn(false)} onClick={() => go("cashflow")}><Download size={15} /> {busy === "cashflow" ? "Building…" : "Cash flow"}</button>
+        </div>
+      </div>
+    );
+  },
+});
+
 const Note = defineComponent({
   name: "Note", description: "Short verdict line closing a screen.",
   props: z.object({ text: z.string() }),
@@ -412,7 +447,7 @@ const Note = defineComponent({
 
 /* ---------------- containers ---------------- */
 
-const Leaf = z.union([Stat.ref, ProfileCard.ref, LogoPicker.ref, LedgerRow.ref, ReviewCard.ref, StatementLine.ref, TrendBar.ref, BarChart.ref, BudgetSlider.ref, AdCard.ref, ComplianceItem.ref, MissingInfoForm.ref, DocumentUpload.ref, FieldRow.ref, StepItem.ref, StockAlert.ref, CalendarDay.ref, Note.ref, ActionButton.ref]);
+const Leaf = z.union([Stat.ref, ProfileCard.ref, LogoPicker.ref, LedgerRow.ref, ReviewCard.ref, StatementLine.ref, TrendBar.ref, BarChart.ref, BudgetSlider.ref, AdCard.ref, ComplianceItem.ref, MissingInfoForm.ref, DocumentUpload.ref, FieldRow.ref, StepItem.ref, StockAlert.ref, CalendarDay.ref, Note.ref, ActionButton.ref, ReportPicker.ref]);
 
 const Section = defineComponent({
   name: "Section", description: "Titled group of cards/widgets inside a screen.",
@@ -457,7 +492,7 @@ const doneAction = defineAction({
 export const library = createLibrary({
   id: "errand",
   root: "Stack",
-  components: [Stack, Section, Grid, Stat, ProfileCard, LogoPicker, LedgerRow, ReviewCard, StatementLine, TrendBar, BarChart, BudgetSlider, AdCard, ComplianceItem, MissingInfoForm, DocumentUpload, FieldRow, StepItem, StockAlert, CalendarDay, Note, ActionButton],
+  components: [Stack, Section, Grid, Stat, ProfileCard, LogoPicker, LedgerRow, ReviewCard, StatementLine, TrendBar, BarChart, BudgetSlider, AdCard, ComplianceItem, MissingInfoForm, DocumentUpload, FieldRow, StepItem, StockAlert, CalendarDay, Note, ActionButton, ReportPicker],
   actions: [doneAction],
 });
 

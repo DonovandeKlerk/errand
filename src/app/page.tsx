@@ -161,7 +161,7 @@ export default function Page() {
     const savedProfile = storedProfile || (demoParam ? DEMO_PROFILE : null);
     if (demoParam && !storedProfile) saveProfile(DEMO_PROFILE);
     const savedLogo = store.get("errand-logo-data", "");
-    setProfile(savedProfile && !savedProfile.logo && savedLogo ? { ...savedProfile, logo: savedLogo } : savedProfile);
+    setProfile(savedProfile && !savedProfile.logo && savedLogo ? { ...savedProfile, logo: savedLogo } : savedProfile && !savedProfile.logo && demoParam ? { ...savedProfile, logo: DEMO_PROFILE.logo } : savedProfile);
     setExtra(store.get(store.keys.ledgerExtra, []));
     setImported(store.get(store.keys.imported, { events: [], txns: [], emails: [] }));
     setDone(store.get(store.keys.done, []));
@@ -464,6 +464,17 @@ export default function Page() {
           setTimeout(() => runLocal("Show the books ledger and review lines", profile, exNext, imported, optsFor({ reviews: next })), 400);
         } else if (id === "review-recat" && d.label && d.fields?.category) {
           succeed(id, `Recategorised "${d.label}" to ${d.fields.category} — tap Accept to book it under ${d.fields.category}.`);
+        } else if (id === "download-report") {
+          const kind = (d.fields?.kind === "balance" || d.fields?.kind === "cashflow" ? d.fields.kind : "income") as "income" | "balance" | "cashflow";
+          const now = new Date();
+          const first = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+          const lastQ = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+          const last = `${lastQ.getFullYear()}-${String(lastQ.getMonth() + 1).padStart(2, "0")}-${String(lastQ.getDate()).padStart(2, "0")}`;
+          const from = d.fields?.from || first, to = d.fields?.to || last;
+          if (from > to) { succeed(id, "Pick a valid range — From must be on or before To."); return; }
+          setStatus({ tone: "loading", msg: "Building branded PDF with your logo…" });
+          const r = await (await loadPdf()).downloadReport(profile, extra, kind, from, to);
+          succeed(id, `${kind === "income" ? "Income statement" : kind === "balance" ? "Balance sheet" : "Cash flow"} PDF downloaded for ${profile.name} (${from} to ${to}, ${r.lines} ledger lines).`);
         } else if (id === "download-statement") {
           setStatus({ tone: "loading", msg: "Building branded PDF…" });
           await (await loadPdf()).downloadStatement(profile, extra);
