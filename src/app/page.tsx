@@ -148,13 +148,17 @@ export default function Page() {
   const [logoPreview, setLogoPreview] = useState<{ before: string; after: string } | null>(null);
   const prevLogoRef = useRef<string | undefined>(undefined);
   const initializedRef = useRef(false);
+  const [demoFlag, setDemoFlag] = useState(false);
   const [thesysCalls, setThesysCalls] = useState<number>(() => { try { const u = JSON.parse(localStorage.getItem("errand-thesys-usage") || "{}"); return u.month === new Date().toISOString().slice(0, 7) ? (u.count || 0) : 0; } catch { return 0; } });
   const runRef = useRef(0);
   const activeRuns = useRef(0);
   const lastPrompt = useRef("What needs me today?");
 
   useEffect(() => {
+    const demoParam = new URLSearchParams(location.search).get("demo") === "1";
+    if (demoParam) { setDemoFlag(true); document.documentElement.dataset.demo = "1"; }
     const savedProfile = store.get(PROFILE_KEY, null as BusinessProfile | null);
+    if (demoParam && !savedProfile) saveProfile(DEMO_PROFILE);
     const savedLogo = store.get("errand-logo-data", "");
     setProfile(savedProfile && !savedProfile.logo && savedLogo ? { ...savedProfile, logo: savedLogo } : savedProfile);
     setExtra(store.get(store.keys.ledgerExtra, []));
@@ -173,7 +177,7 @@ export default function Page() {
     void (async () => {
       const { idbGetProducts, idbPutProduct } = await import("@/lib/idb");
       const stored = await idbGetProducts();
-      if (!stored.length && savedProfile?.name === "Golden Crust Bakes") {
+      if (!stored.length && (savedProfile || (demoParam ? DEMO_PROFILE : null))?.name === "Golden Crust Bakes") {
         setProducts(DEMO_PRODUCTS); setSelectedIds(DEMO_PRODUCTS.map((p) => p.id)); store.set("errand-selected-products", DEMO_PRODUCTS.map((p) => p.id));
         for (const p of DEMO_PRODUCTS) void idbPutProduct({ id: p.id, name: p.name, price: p.price, unit: p.unit || "", photo: p.photo, cutout: p.cutout, createdAt: Date.now() }).catch(() => {});
         return;
@@ -675,9 +679,9 @@ export default function Page() {
 
   /* ---------------- app shell ---------------- */
   return (
-    <div style={{ minHeight: "100vh", background: "#f5f5f5", fontFamily: "ui-sans-system,-apple-system,'Segoe UI',sans-serif", color: "#171717" }}>
+    <div className={demoFlag ? "demo-mode" : undefined} style={{ minHeight: "100vh", background: "#f5f5f5", fontFamily: "ui-sans-system,-apple-system,'Segoe UI',sans-serif", color: "#171717" }}>
       <div className="errand-shell" style={{ display: "flex", minHeight: "100vh", maxWidth: 1240, margin: "0 auto" }}>
-        <style>{`@media (max-width:820px){ .errand-shell{flex-direction:column} .errand-side{position:fixed;bottom:0;left:0;right:0;z-index:60;width:100% !important;flex-direction:row !important;overflow-x:auto;background:#fff;border-right:0 !important;border-top:1px solid #e5e5e5;padding:8px 10px !important;align-items:center} .errand-side .brand-block{display:none !important} .errand-side .side-label{display:none} .errand-side .side-profile,.errand-side .side-foot{display:none !important} .errand-side button{white-space:nowrap} .errand-main{padding-bottom:104px !important} }`}</style>
+        <style>{`.demo-mode .dev-label{display:none !important} @media (max-width:820px){ .errand-shell{flex-direction:column} .errand-side{position:fixed;bottom:0;left:0;right:0;z-index:60;width:100% !important;flex-direction:row !important;overflow-x:auto;background:#fff;border-right:0 !important;border-top:1px solid #e5e5e5;padding:8px 10px !important;align-items:center} .errand-side .brand-block{display:none !important} .errand-side .side-label{display:none} .errand-side .side-profile,.errand-side .side-foot{display:none !important} .errand-side button{white-space:nowrap} .errand-main{padding-bottom:104px !important} }`}</style>
         <aside className="dl-in errand-side" style={{ width: 248, flex: "0 0 auto", padding: "26px 16px", borderRight: "1px solid #e5e5e5", display: "flex", flexDirection: "column", gap: 4 }}>
           <div className="brand-block" style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 8px 4px" }}>
             {profile.logo ? <img src={profile.logo} alt="Business logo" style={{ width: 34, height: 34, borderRadius: 10, objectFit: "cover", border: "1px solid #e5e5e5" }} /> :
@@ -791,7 +795,7 @@ export default function Page() {
             </div>
           )}
 
-          <div className="dl-in" style={{ display: "flex", justifyContent: "flex-end", margin: "16px 2px 8px" }}>
+          <div className="dl-in dev-label" style={{ display: "flex", justifyContent: "flex-end", margin: "16px 2px 8px" }}>
             <button onClick={() => setShowDone(!showDone)} aria-label="Toggle activity log" style={{ border: 0, background: "transparent", fontSize: 13, fontWeight: 750, color: "#171717", cursor: "pointer" }}>
               <Check size={14} style={{ verticalAlign: "-2px" }} /> Done · {done.length} {showDone ? "▾" : "▸"}
             </button>
