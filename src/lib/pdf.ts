@@ -420,7 +420,7 @@ export async function fillPdfForm(pIn: BusinessProfile, source: Uint8Array, file
   } catch { /* no AcroForm — overlay route below */ }
   if (!filled) {
     const pdfjs = await import("pdfjs-dist");
-    const P = pdfjs as unknown as { GlobalWorkerOptions: { workerSrc: string }; Util: { transform: (a: number[], b: number[]) => number[] }; version: string };
+    const P = pdfjs as unknown as { GlobalWorkerOptions: { workerSrc: string }; Util: { transform: (a: number[], b: number[]) => number[] }; version: string ; OPS?: Record<string, number> };
     P.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${P.version}/build/pdf.worker.min.mjs`;
     const pdf = await pdfjs.getDocument({ data: source.slice() }).promise;
     interface Span { text: string; x0: number; x1: number; base: number; h: number }
@@ -444,6 +444,27 @@ export async function fillPdfForm(pIn: BusinessProfile, source: Uint8Array, file
         L.spans.push(s);
       }
       lines.forEach((l) => l.spans.sort((a, b) => a.x0 - b.x0));
+      // Vertical table rules from the page drawing operators — these mark where
+      // the blank "answer" cell actually starts, to the right of the label cell.
+      const vlines: { x: number; y0: number; y1: number }[] = [];
+      try {
+        if (P.OPS) {
+          const ol = await page.getOperatorList();
+          let cur: [number, number] | null = null;
+          for (let oi = 0; oi < ol.fnArray.length; oi++) {
+            const fn = ol.fnArray[oi];
+            const a = ol.argsArray[oi] as number[];
+            if (fn === P.OPS.moveTo) cur = [a[0], a[1]];
+            else if (fn === P.OPS.lineTo && cur) {
+              if (Math.abs(a[0] - cur[0]) < 0.01 && Math.abs(a[1] - cur[1]) > 12) vlines.push({ x: a[0], y0: Math.min(cur[1], a[1]), y1: Math.max(cur[1], a[1]) });
+              cur = [a[0], a[1]];
+            } else if (fn === P.OPS.rectangle) {
+              const [rx, ry, rw, rh] = a;
+              if (Math.abs(rh) > 12) { vlines.push({ x: rx, y0: Math.min(ry, ry + rh), y1: Math.max(ry, ry + rh) }); vlines.push({ x: rx + rw, y0: Math.min(ry, ry + rh), y1: Math.max(ry, ry + rh) }); }
+            }
+          }
+        }
+      } catch { /* no usable ruling info — label-relative placement still applies */ }
       const rects = spans.map((s) => ({ x0: s.x0 - 2, x1: s.x1 + 2, y0: s.base - 0.28 * s.h, y1: s.base + 0.85 * s.h }));
       const pdfPage = doc.getPage(pn - 1);
       if (!pdfPage) continue;
@@ -474,6 +495,12 @@ export async function fillPdfForm(pIn: BusinessProfile, source: Uint8Array, file
             if (cont) {
               const cn = contLine!.spans.filter((o) => o !== cont && o.x0 >= cont.x1 - 1).sort((a, b) => a.x0 - b.x0)[0];
               cands.push({ x: cont.x1 + 8, y: cont.base, w: (cn ? cn.x0 - 6 : pageW - 18) - (cont.x1 + 8) });
+            }
+            const divs = vlines.filter((v) => v.x > span.x1 + 4 && v.x < pageW - 24 && v.y0 < span.base + span.h && v.y1 > span.base - 2).sort((a, b) => a.x - b.x);
+            const cellX = divs[0]?.x;
+            if (cellX && cellX - span.x1 <= 280) {
+              const cellRight = Math.min(divs[1]?.x ?? Infinity, slotRight, pageW - 18);
+              if (cellRight - (cellX + 6) >= 110) cands.splice(cont ? 1 : 0, 0, { x: cellX + 6, y: span.base, w: cellRight - (cellX + 6) });
             }
             cands.push({ x: span.x1 + 14, y: span.base, w: slotRight - (span.x1 + 14) });
             cands.push({ x: span.x0, y: span.base - (fs + 5), w: pageW - 18 - span.x0 });
