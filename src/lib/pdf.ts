@@ -544,10 +544,11 @@ export async function fillPdfForm(pIn: BusinessProfile, source: Uint8Array, file
             const rawDivs = vlines.filter((v) => v.x > span.x1 + 4 && v.x < pageW - 24 && v.y0 < span.base + span.h && v.y1 > span.base - 2).sort((a, b) => a.x - b.x);
             const divXs: number[] = [];
             for (const d of rawDivs) if (!divXs.length || d.x - divXs[divXs.length - 1] > 4) divXs.push(d.x);
-            const cellX = divXs[0];
-            if (cellX && cellX - span.x1 <= 280) {
-              const cellRight = Math.min(divXs[1] ?? Infinity, slotRight, pageW - 18);
-              if (cellRight - (cellX + 6) >= 110) cands.splice(cont ? 1 : 0, 0, { x: cellX + 6, y: span.base, w: cellRight - (cellX + 6) });
+            for (let di = 0; di < divXs.length; di++) {
+              const cellX = divXs[di];
+              if (cellX - span.x1 > 280) break;
+              const cellRight = Math.min(divXs[di + 1] ?? Infinity, slotRight, pageW - 18);
+              if (cellRight - (cellX + 6) >= 110) { cands.splice(cont ? 1 : 0, 0, { x: cellX + 6, y: span.base, w: cellRight - (cellX + 6) }); break; }
             }
             cands.push({ x: span.x1 + 14, y: span.base, w: slotRight - (span.x1 + 14) });
             cands.push({ x: span.x0, y: span.base - (fs + 5), w: pageW - 18 - span.x0 });
