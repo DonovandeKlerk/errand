@@ -157,8 +157,9 @@ export default function Page() {
   useEffect(() => {
     const demoParam = new URLSearchParams(location.search).get("demo") === "1";
     if (demoParam) { setDemoFlag(true); document.documentElement.dataset.demo = "1"; }
-    const savedProfile = store.get(PROFILE_KEY, null as BusinessProfile | null);
-    if (demoParam && !savedProfile) saveProfile(DEMO_PROFILE);
+    const storedProfile = store.get(PROFILE_KEY, null as BusinessProfile | null);
+    const savedProfile = storedProfile || (demoParam ? DEMO_PROFILE : null);
+    if (demoParam && !storedProfile) saveProfile(DEMO_PROFILE);
     const savedLogo = store.get("errand-logo-data", "");
     setProfile(savedProfile && !savedProfile.logo && savedLogo ? { ...savedProfile, logo: savedLogo } : savedProfile);
     setExtra(store.get(store.keys.ledgerExtra, []));
@@ -177,7 +178,7 @@ export default function Page() {
     void (async () => {
       const { idbGetProducts, idbPutProduct } = await import("@/lib/idb");
       const stored = await idbGetProducts();
-      if (!stored.length && (savedProfile || (demoParam ? DEMO_PROFILE : null))?.name === "Golden Crust Bakes") {
+      if (!stored.length && savedProfile?.name === "Golden Crust Bakes") {
         setProducts(DEMO_PRODUCTS); setSelectedIds(DEMO_PRODUCTS.map((p) => p.id)); store.set("errand-selected-products", DEMO_PRODUCTS.map((p) => p.id));
         for (const p of DEMO_PRODUCTS) void idbPutProduct({ id: p.id, name: p.name, price: p.price, unit: p.unit || "", photo: p.photo, cutout: p.cutout, createdAt: Date.now() }).catch(() => {});
         return;
