@@ -135,7 +135,7 @@ function booksProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedDa
   const all = [...extra, ...SEED_LEDGER];
   const lines = linesForMonth(all, new Date().getMonth());
   const t = totals(lines);
-  const rows = lines.slice(0, 7).map((l, i) => `l${i} = LedgerRow(${q(l.date)}, ${q(l.desc)}, ${q(l.category)}, ${q(money(l.amount, p.currency))}, ${q(l.dir)}, ${l.conf})`);
+  const rows = lines.map((l, i) => `l${i} = LedgerRow(${q(l.date)}, ${q(l.desc)}, ${q(l.category)}, ${q(money(l.amount, p.currency))}, ${q(l.dir)}, ${l.conf})`);
   const importedNote = data && data.txns.length ? `${data.txns.length} lines from your imported statement are filed below.` : `Seeded ${monthLabel()} lines — import a statement or snap a slip to add yours.`;
   return [
     `root = Stack("Books — this month", "${importedNote} Low-confidence lines get one-tap review.", [hero, review, upload, rows, actions, verdict])`,
@@ -148,7 +148,7 @@ function booksProgram(p: BusinessProfile, extra: LedgerLine[], data?: ImportedDa
     `r2 = ReviewCard("Neighbour payment — ${money(150, p.currency)}", "Bank line with no reference. Wages, or a loan repaid?", "Wages", "Accept")`,
     `upload = Section("Add proof", [up])`,
     `up = DocumentUpload("Drop a cash slip photo or bank statement", "PDF, CSV or photo — we read every line")`,
-    `rows = Section("Ledger", [${lines.slice(0, 7).map((_, i) => `l${i}`).join(", ")}])`,
+    `rows = Section("Ledger", [${lines.map((_, i) => `l${i}`).join(", ")}])`,
     ...rows,
     `actions = ActionButton("Export CSV for Xero / Sage / QuickBooks", "export-csv", true)`,
     `verdict = Note(${q(accepted.length >= 2 ? `Verdict: all review lines accepted — ${monthLabel()} files itself.` : `Verdict: accept the ${2 - accepted.length} review line${2 - accepted.length === 1 ? "" : "s"} and ${monthLabel()} files itself. Nothing to type twice — sales here also cut your stock.`)} )`,

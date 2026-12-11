@@ -58,7 +58,7 @@ export const DEMO_PRODUCTS: Product[] = [
 ];
 const DEMO_ADS: AdGen[] = [1, 2, 3, 4].map((n) => ({
   img: `/demo/ad-${n}.png`, headline: ["Fresh choc-chip cookies Saturday", "Sourdough, still warm at 8am", "Buttermilk rusks for market day", "Baked Friday. Gone by Saturday."][n - 1],
-  caption: "", productName: ["Choc-chip cookies", "Sourdough loaf", "Buttermilk rusks", "Choc-chip cookies"][n - 1], mode: "real", format: "square", designScore: 100,
+  caption: "", cleanImg: `/demo/clean-${n}.png`, productName: ["Choc-chip cookies", "Sourdough loaf", "Buttermilk rusks", "Choc-chip cookies"][n - 1], mode: "real", format: "square", designScore: 100,
 }));
 const QUOTA_MSG = "Today's free image credits are used up. Showing your saved designs; new ones unlock at 02:00 SAST.";
 const isQuotaError = (m: string) => /neuron|quota|daily free|allocation|used up/i.test(m);
@@ -1028,7 +1028,7 @@ export default function Page() {
                           <textarea aria-label={`Edit prompt for ad ${i + 1}`} value={editDraft.prompt} rows={4} onChange={(e) => setEditDraft({ ...editDraft, prompt: e.target.value })} style={{ width: "100%", boxSizing: "border-box", border: "1px solid #e5e5e5", borderRadius: 10, padding: "8px 11px", fontSize: 12, fontFamily: "inherit" }} />
                           <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
                             <button aria-label={`Save text only for ad ${i + 1}`} onClick={async () => {
-                              if (!ad.cleanImg) { setStatus({ tone: "error", msg: "This ad has no clean base saved — use Regenerate image once, then text-only saves work instantly." }); return; }
+                              if (!ad.cleanImg) { const next0 = generatedAds.map((a, k) => k === i ? { ...a, headline: editDraft.headline, caption: editDraft.caption, hashtags: editDraft.hashtags, cta: editDraft.cta, productIds: editDraft.productIds, mode: editDraft.mode } : a); setGeneratedAds(next0); store.set(store.keys.ads, next0); setEditingIdx(null); setStatus({ tone: "success", msg: `Ad ${i + 1} text saved (this ad has no clean base to re-composite — image unchanged).` }); return; }
                               setStatus({ tone: "loading", msg: "Re-compositing text (no new image generated)…" });
                               try {
                                 const picked = products.filter((p) => editDraft.productIds.includes(p.id));
