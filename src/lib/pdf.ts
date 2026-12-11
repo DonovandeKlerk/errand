@@ -351,7 +351,7 @@ export async function analyzePdfForm(p: BusinessProfile, source: Uint8Array): Pr
         if (/fill in annexure|please tick|tick the box/i.test(t)) continue;
         if (!/[:?.]$/.test(t) && !SEMANTIC_RE.test(t)) continue;
         if (!/[:?]$/.test(t)) {
-          const contAbove = lines.some((l) => l !== line && span.base - l.base > 0.6 * span.h && span.base - l.base < 1.9 * span.h && l.spans.some((o) => Math.abs(o.x0 - span.x0) < 8));
+          const contAbove = lines.some((l) => l !== line && span.base - l.base > 0.6 * span.h && span.base - l.base < 1.9 * span.h && l.spans.some((o) => Math.abs(o.x0 - span.x0) < 8 && !/[:?]$/.test(o.text.trim())));
           if (contAbove) continue;
         }
         const nextSpan = line.spans.filter((o) => o !== span && o.x0 >= span.x1 - 1).sort((a, b) => a.x0 - b.x0)[0] || null;
