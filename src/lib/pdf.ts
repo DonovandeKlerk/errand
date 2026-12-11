@@ -1,4 +1,4 @@
-import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { PDFArray, PDFDocument, PDFName, PDFStream, StandardFonts, rgb } from "pdf-lib";
 import type { BusinessProfile, LedgerLine } from "./programs";
 import { SEED_LEDGER, formatMoney, linesForMonth, monthLabel } from "./programs";
 
@@ -369,6 +369,61 @@ export async function analyzePdfForm(p: BusinessProfile, source: Uint8Array): Pr
   return { questions, mode: "flat" };
 }
 
+
+/** Vertical table rules on a page, parsed from its content stream (re/m/l ops with the
+ *  current transformation matrix). These mark where blank answer cells start. */
+async function pageVLines(doc: PDFDocument, page: ReturnType<PDFDocument["addPage"]>): Promise<{ x: number; y0: number; y1: number }[]> {
+  const out: { x: number; y0: number; y1: number }[] = [];
+  try {
+    const contents = page.node.get(PDFName.of("Contents"));
+    if (!contents) return out;
+    const ctx = doc.context;
+    const streams: PDFStream[] = [];
+    const found = ctx.lookup(contents as never);
+    if (found instanceof PDFStream) streams.push(found);
+    else if (found instanceof PDFArray) found.asArray().forEach((r) => { const o = ctx.lookup(r); if (o instanceof PDFStream) streams.push(o); });
+    for (const st of streams) {
+      const raw = st.getContents();
+      const filter = st.dict.get(PDFName.of("Filter"))?.toString() ?? "";
+      let text: string;
+      if (!filter || filter.includes("FlateDecode")) {
+        try {
+          const ds = new DecompressionStream("deflate");
+          const buf = await new Response(new Blob([raw as BlobPart]).stream().pipeThrough(ds)).arrayBuffer();
+          text = new TextDecoder("latin1").decode(buf);
+        } catch { return out; }
+      } else return out;
+      const toks = text.match(/-?\d*\.?\d+|\/\S+|[A-Za-z'"*]+/g) ?? [];
+      type M = [number, number, number, number, number, number];
+      const mul = (a: M, b: M): M => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
+      const pt = (m: M, x: number, y: number): [number, number] => [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+      let ctm: M = [1, 0, 0, 1, 0, 0];
+      const stack: M[] = [];
+      let cur: [number, number] | null = null;
+      let nums: number[] = [];
+      for (const t of toks) {
+        if (/^-?\d/.test(t)) { nums.push(parseFloat(t)); continue; }
+        if (t.startsWith("/")) { nums = []; continue; }
+        if (t === "q") stack.push(ctm);
+        else if (t === "Q") { const p = stack.pop(); if (p) ctm = p; }
+        else if (t === "cm" && nums.length >= 6) ctm = mul(nums.slice(-6) as M, ctm);
+        else if (t === "m" && nums.length >= 2) cur = pt(ctm, nums[nums.length - 2], nums[nums.length - 1]);
+        else if (t === "l" && nums.length >= 2 && cur) {
+          const q = pt(ctm, nums[nums.length - 2], nums[nums.length - 1]);
+          if (Math.abs(q[0] - cur[0]) < 0.6 && Math.abs(q[1] - cur[1]) > 8) out.push({ x: q[0], y0: Math.min(cur[1], q[1]), y1: Math.max(cur[1], q[1]) });
+          cur = q;
+        } else if (t === "re" && nums.length >= 4) {
+          const [x, y, w, h] = nums.slice(-4);
+          const [x0, y0] = pt(ctm, x, y); const [x1, y1] = pt(ctm, x + w, y + h);
+          if (Math.abs(y1 - y0) > 8) { out.push({ x: x0, y0: Math.min(y0, y1), y1: Math.max(y0, y1) }); out.push({ x: x1, y0: Math.min(y0, y1), y1: Math.max(y0, y1) }); }
+        }
+        nums = [];
+      }
+    }
+  } catch { /* no usable ruling info — label-relative placement still applies */ }
+  return out;
+}
+
 export async function fillPdfForm(pIn: BusinessProfile, source: Uint8Array, fileName: string, answers?: Record<string, string>) {
   const p: BusinessProfile = answers && Object.keys(answers).length
     ? { ...pIn, extra: { ...(pIn.extra || {}), ...answers } }
@@ -444,28 +499,8 @@ export async function fillPdfForm(pIn: BusinessProfile, source: Uint8Array, file
         L.spans.push(s);
       }
       lines.forEach((l) => l.spans.sort((a, b) => a.x0 - b.x0));
-      // Vertical table rules from the page drawing operators — these mark where
-      // the blank "answer" cell actually starts, to the right of the label cell.
-      const vlines: { x: number; y0: number; y1: number }[] = [];
-      try {
-        if (P.OPS) {
-          const ol = await page.getOperatorList();
-          let cur: [number, number] | null = null;
-          for (let oi = 0; oi < ol.fnArray.length; oi++) {
-            const fn = ol.fnArray[oi];
-            const a = ol.argsArray[oi] as number[];
-            if (fn === P.OPS.moveTo) cur = [a[0], a[1]];
-            else if (fn === P.OPS.lineTo && cur) {
-              if (Math.abs(a[0] - cur[0]) < 0.01 && Math.abs(a[1] - cur[1]) > 12) vlines.push({ x: a[0], y0: Math.min(cur[1], a[1]), y1: Math.max(cur[1], a[1]) });
-              cur = [a[0], a[1]];
-            } else if (fn === P.OPS.rectangle) {
-              const [rx, ry, rw, rh] = a;
-              if (Math.abs(rh) > 12) { vlines.push({ x: rx, y0: Math.min(ry, ry + rh), y1: Math.max(ry, ry + rh) }); vlines.push({ x: rx + rw, y0: Math.min(ry, ry + rh), y1: Math.max(ry, ry + rh) }); }
-            }
-          }
-        }
-      } catch { /* no usable ruling info — label-relative placement still applies */ }
-      const rects = spans.map((s) => ({ x0: s.x0 - 2, x1: s.x1 + 2, y0: s.base - 0.28 * s.h, y1: s.base + 0.85 * s.h }));
+      const rects = spans.map((sr) => ({ x0: sr.x0 - 2, x1: sr.x1 + 2, y0: sr.base - 0.28 * sr.h, y1: sr.base + 0.85 * sr.h }));
+      const vlines = await pageVLines(doc, doc.getPage(pn - 1));
       const pdfPage = doc.getPage(pn - 1);
       if (!pdfPage) continue;
       const pageW = pdfPage.getWidth(), pageH = pdfPage.getHeight();
