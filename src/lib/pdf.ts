@@ -261,7 +261,7 @@ export async function fillPdfForm(p: BusinessProfile, source: Uint8Array, fileNa
     [/full name/i, p.ownerName],
   ];
   const matchValue = (text: string): string => {
-    if (!text || text.length > 70 || /permit must be issued|undersigned/i.test(text)) return "";
+    if (!text || text.length > 70 || /permit must be issued|undersigned|consent letter|letter from|copy of/i.test(text)) return "";
     for (const [re, v] of rules) if (v && re.test(text)) return v;
     return "";
   };
@@ -306,8 +306,8 @@ export async function fillPdfForm(p: BusinessProfile, source: Uint8Array, fileNa
         const safeVal = pdfSafe(val);
         const vw = font.widthOfTextAtSize(safeVal, fs);
         const baseline = it.yTop; // pdf.js item transform[5] is PDF bottom-origin baseline
-        const hitsText = (x: number, yBase: number) => items.some((o) => o !== it && x < o.x + o.w + 2 && x + vw > o.x - 2 && yBase > o.yTop - fs - 3 && yBase - fs < o.yTop + 3);
-        let vx = it.x + it.w + 8, vy = baseline;
+        const hitsText = (x: number, yBase: number) => items.some((o) => o !== it && x < o.x + o.w + 4 && x + vw > o.x - 4 && yBase > o.yTop - fs - 3 && yBase - fs < o.yTop + 3);
+        let vx = it.x + it.w + 14, vy = baseline;
         if (vx + vw > pageW - 24 || hitsText(vx, vy)) {
           const bx = it.x, by = baseline - (fs + 5);
           if (by < 26 || hitsText(bx, by)) continue; // no clean space — leave blank rather than scribble over the form
